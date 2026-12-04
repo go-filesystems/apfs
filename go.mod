@@ -9,7 +9,7 @@ require (
 	github.com/go-simd/adler32 v0.3.0
 	github.com/go-volumes/gpt v0.3.0
 	github.com/go-volumes/safeio v0.1.1
-	golang.org/x/crypto v0.59.0
+	golang.org/x/crypto v0.60.0
 )
 
 require (
