@@ -34,8 +34,19 @@ jobs:
         with:
           go-version: '1.27.4'
           cache: true
+      # -json keeps every test's elapsed time, so the shards can be balanced
+      # on times measured on THIS runner (read with fleettools' testtime):
+      # balanced on a Mac's times, the heavy tests ran ~40% faster here and
+      # "everything else" became the longest shard.
       - name: Test (full suite)
-        run: go test -count=1 -timeout 30m ./...
+        run: go test -count=1 -timeout 30m -json ./... > test-garm.json
+      - name: Upload per-test timings
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: test-garm-json
+          path: test-garm.json
+          if-no-files-found: error
 
   shard:
     name: shard ${{ matrix.shard }}/3
