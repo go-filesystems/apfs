@@ -1,0 +1,65 @@
+name: garm-trial
+
+# Trial of the self-hosted garm-ci scale set (OpenStack, flavor vd.8) for
+# this repository. It measures two things separately:
+#
+#   * `whole`  -- the full suite, unsharded, on one garm runner: runner speed
+#                 against the 3m33s measured on a developer Mac;
+#   * `shard`  -- the same suite split in three, balanced by measured test
+#                 times (TestOMAP_PromotesToLevel2 71.8 s | TestFSTreeReadAfter
+#                 ManySplits 47.6 s + TestRootPromotion_LiftsCap 39.9 s | the
+#                 rest): the gain of sharding on top of the runner.
+#
+# The scale set is matched by NAME (go-filesystems-linux), not by labels.
+# Shards 1 and 2 select with -run through gotest, which fails when an
+# alternative matches no test: `go test -run` reports ok on an empty match.
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - .github/workflows/garm-trial.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  whole:
+    name: whole suite (unsharded)
+    runs-on: go-filesystems-linux
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: '1.27.4'
+          cache: true
+      - name: Test (full suite)
+        run: go test -count=1 -timeout 30m ./...
+
+  shard:
+    name: shard ${{ matrix.shard }}/3
+    runs-on: go-filesystems-linux
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - shard: 1
+            run: '^TestOMAP_PromotesToLevel2$'
+          - shard: 2
+            run: '^(TestFSTreeReadAfterManySplits|TestRootPromotion_LiftsCap)$'
+          - shard: 3
+            run: ''
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: '1.27.4'
+          cache: true
+      - name: Test (selected)
+        if: matrix.run != ''
+        run: |
+          "$(go -C "${{ github.workspace }}/tools/gotest" tool -n github.com/go-fleettools/fleettools/cmd/gotest)" -count=1 -timeout 30m -run '${{ matrix.run }}' ./...
+      - name: Test (everything else)
+        if: matrix.run == ''
+        run: go test -count=1 -timeout 30m -skip '^(TestOMAP_PromotesToLevel2|TestFSTreeReadAfterManySplits|TestRootPromotion_LiftsCap)$' ./...
