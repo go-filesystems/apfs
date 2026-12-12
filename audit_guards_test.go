@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -273,12 +274,45 @@ func TestAuditHostileExtentMultiBlockAllocation(t *testing.T) {
 	}
 }
 
-// An offset-table start beyond the fork is refused; one on its end is not.
+// An offset-table start beyond the fork is refused up front, as a truncated
+// table (not by a later per-block check).
 func TestAuditDecmpfsAppleTableStartPastFork(t *testing.T) {
 	defer auditNoPanic(t)
 	tbl := appleTable([]uint32{16, 16}, nil) // 8 bytes, table claims to end at 16
-	if _, err := decmpfsResourceForkAppleOffsetTable(tbl, decmpfsTypeLZVNResource, 0); err == nil {
-		t.Error("table start past the fork accepted")
+	_, err := decmpfsResourceForkAppleOffsetTable(tbl, decmpfsTypeLZVNResource, 0)
+	if err == nil || !strings.Contains(err.Error(), "offset table truncated") {
+		t.Errorf("table start past the fork: got %v, want an offset-table-truncated refusal", err)
+	}
+}
+
+// A failure to read the allocation bitmap while allocating is returned, not
+// swallowed into a bump allocation that ignores the bitmap.
+func TestAuditAllocationSurfacesBitmapReadFailure(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "rd.apfs")
+	if err := os.WriteFile(path, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := FormatContainer(path, 1<<23, "RD"); err != nil {
+		t.Fatal(err)
+	}
+	c, err := OpenContainerRW(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	v, err := c.OpenVolume(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := v.nextFreeBlockN(1); err != nil {
+		t.Fatalf("baseline allocation: %v", err)
+	}
+	v.scannedHighWater = true
+	if err := os.Truncate(path, 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := v.nextFreeBlockN(1); err == nil {
+		t.Fatal("allocation succeeded although the bitmap could not be read")
 	}
 }
 
