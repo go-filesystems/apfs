@@ -344,6 +344,21 @@ func TestAuditAllocationRefusesWhenBitmapExhausted(t *testing.T) {
 	}
 }
 
+// Commit refuses a checkpoint area described by a tree: it has no raw address.
+func TestAuditCommitRefusesNonContiguousArea(t *testing.T) {
+	for _, desc := range []bool{true, false} {
+		c, _ := auditFreshVolume(t)
+		if desc {
+			c.sb.xpDescBlocks |= 0x80000000
+		} else {
+			c.sb.xpDataBlocks |= 0x80000000
+		}
+		if err := c.Commit(); err == nil || !strings.Contains(err.Error(), "non-contiguous") {
+			t.Errorf("desc=%v: Commit = %v, want a non-contiguous refusal", desc, err)
+		}
+	}
+}
+
 // markBlocksAllocated / markBlocksFreed leave the bitmap alone, and do not
 // panic, for a range the chunk does not cover.
 func TestAuditMarkBlocksOutsideChunk(t *testing.T) {
