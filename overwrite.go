@@ -239,7 +239,7 @@ func (v *Volume) OverwriteFile(oid uint64, newData []byte) error {
 
 	extraCap := newCapNeeded - existingCap
 	extraBlocks := extraCap / bs
-	newPaddr, err := v.nextFreeBlock()
+	newPaddr, err := v.nextFreeBlockN(extraBlocks)
 	if err != nil {
 		return fmt.Errorf("apfs: OverwriteFile: nextFreeBlock: %w", err)
 	}
@@ -458,13 +458,16 @@ func (v *Volume) shrinkFileExtents(oid uint64, extents []fileExtentInfo, newCap,
 		switch {
 		case a.newLength == 0:
 			// Free every block in the extent.
-			if err := v.c.markBlocksFreed(a.ext.physBlock, a.ext.blockCount); err != nil {
-				return 0, fmt.Errorf("apfs: shrinkExtents: free at %d (%d blk): %w",
-					a.ext.physBlock, a.ext.blockCount, err)
-			}
-			if err := v.removeExtentRefRecord(a.ext.physBlock); err != nil {
+			freed, err := v.removeExtentRefRecord(a.ext.physBlock)
+			if err != nil {
 				return 0, fmt.Errorf("apfs: shrinkExtents: remove extentref %d: %w",
 					a.ext.physBlock, err)
+			}
+			if freed {
+				if err := v.c.markBlocksFreed(a.ext.physBlock, a.ext.blockCount); err != nil {
+					return 0, fmt.Errorf("apfs: shrinkExtents: free at %d (%d blk): %w",
+						a.ext.physBlock, a.ext.blockCount, err)
+				}
 			}
 		default:
 			oldBlocks := a.ext.blockCount

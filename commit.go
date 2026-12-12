@@ -413,7 +413,7 @@ func parseCPMEntries(cpm []byte) ([]cpmEntry, error) {
 	count := binary.LittleEndian.Uint32(cpm[off+4 : off+8])
 	base := off + 8
 	const entrySize = 40
-	if base+int(count)*entrySize > len(cpm) {
+	if uint64(count)*entrySize > uint64(len(cpm)-base) {
 		return nil, fmt.Errorf("CheckpointMap count %d exceeds block size", count)
 	}
 	out := make([]cpmEntry, count)

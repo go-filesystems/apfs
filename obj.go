@@ -146,6 +146,32 @@ func readNXSuperblock(block []byte) (*nxSuperblockNative, error) {
 		omapOID:      binary.LittleEndian.Uint64(block[160:168]),
 		reaperOID:    binary.LittleEndian.Uint64(block[168:176]),
 	}
+	// The checkpoint areas are written at raw addresses (Commit, AddVolume,
+	// resize): both must lie inside the container. The top bit of the base
+	// flags a non-contiguous (tree-described) area, which is not a raw
+	// address and is left to the code that handles it.
+	for _, a := range []struct {
+		name              string
+		base              uint64
+		blocks            uint32
+		next, index, size uint32
+	}{
+		{"desc", sb.xpDescBase, sb.xpDescBlocks, sb.xpDescNext, sb.xpDescIndex, sb.xpDescLen},
+		{"data", sb.xpDataBase, sb.xpDataBlocks, sb.xpDataNext, sb.xpDataIndex, sb.xpDataLen},
+	} {
+		if a.base>>63 != 0 {
+			continue
+		}
+		if sb.blockCount != 0 {
+			if end := a.base + uint64(a.blocks); end < a.base || end > sb.blockCount {
+				return nil, fmt.Errorf("apfs: NX SB: checkpoint %s area [%d,+%d) outside the %d-block container", a.name, a.base, a.blocks, sb.blockCount)
+			}
+		}
+		// next/index/len are offsets into the area and drive raw writes.
+		if uint64(a.next) > uint64(a.blocks) || uint64(a.index)+uint64(a.size) > uint64(a.blocks) {
+			return nil, fmt.Errorf("apfs: NX SB: checkpoint %s cursor (next %d, index %d, len %d) outside its %d-block area", a.name, a.next, a.index, a.size, a.blocks)
+		}
+	}
 	copy(sb.uuid[:], block[72:88])
 	// fs_oid array starts at byte 184 in the on-disk layout (after reaper /
 	// other oids). It contains 100 uint64 entries; entries equal to 0 mark

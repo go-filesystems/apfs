@@ -386,7 +386,7 @@ func (v *Volume) buildStreamXAttrRecordsLocked(targetOID uint64, name string, pa
 		allocSize = bs
 	}
 	extBlocks := allocSize / bs
-	firstBlock, err := v.nextFreeBlock()
+	firstBlock, err := v.nextFreeBlockN(extBlocks)
 	if err != nil {
 		return nil, err
 	}
