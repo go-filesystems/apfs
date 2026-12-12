@@ -1149,18 +1149,21 @@ func (v *Volume) nextFreeBlockN(n uint64) (uint64, error) {
 	// previously-written file payloads) that don't fit our hardcoded
 	// formatMetadataBlocks assumption, and the bitmap is the only
 	// authoritative source for "actually free".
-	if free, ok, err := v.c.firstFreeBlockAtOrAfter(candidate); err != nil {
-		return 0, err
-	} else if ok {
-		candidate = free
-	}
-	if !v.c.blockRangeInContainer(candidate, n) && n == 1 {
-		// The bump cursor ran off the end: reuse space freed below it.
-		if free, ok, err := v.c.firstFreeBlockAtOrAfter(uint64(formatMetadataBlocks)); err != nil {
+	// A single-block request whose bump cursor ran off the end gets a
+	// second pass from the start, reusing space freed below the cursor.
+	start := candidate
+	for pass := 0; pass < 2; pass++ {
+		free, ok, err := v.c.firstFreeBlockAtOrAfter(start)
+		if err != nil {
 			return 0, err
-		} else if ok {
+		}
+		if ok {
 			candidate = free
 		}
+		if pass == 1 || n != 1 || v.c.blockRangeInContainer(candidate, 1) {
+			break
+		}
+		start = uint64(formatMetadataBlocks)
 	}
 	if !v.c.blockRangeInContainer(candidate, n) {
 		return 0, fmt.Errorf("apfs: allocate %d block(s) at %d: %w", n, candidate, ErrNoSpace)

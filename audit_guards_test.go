@@ -13,6 +13,15 @@ import (
 
 func u32le(b []byte, off int, v uint32) { binary.LittleEndian.PutUint32(b[off:off+4], v) }
 
+// auditNoPanic is deferred first in a test: a panic from the code under test
+// becomes an assertion failure naming the panic, instead of aborting the run.
+func auditNoPanic(t *testing.T) {
+	t.Helper()
+	if p := recover(); p != nil {
+		t.Errorf("panicked: %v", p)
+	}
+}
+
 // hfsForkRaw builds a one-block HFS-header resource fork (decmpfsResourceFork
 // layout) holding payload, with the descriptor patched by the caller.
 func hfsForkRaw(payload []byte, off, length uint32) []byte {
@@ -28,6 +37,7 @@ func hfsForkRaw(payload []byte, off, length uint32) []byte {
 }
 
 func TestAuditDecmpfsResourceForkBounds(t *testing.T) {
+	defer auditNoPanic(t)
 	// The payload starts at dataOffset+0x1c; descriptor offsets are relative to
 	// dataOffset+4, so a payload at +0x18 is the first byte after the descriptor.
 	const rel = 0x18
@@ -57,6 +67,7 @@ func appleTable(entries []uint32, tail []byte) []byte {
 }
 
 func TestAuditDecmpfsAppleTableBounds(t *testing.T) {
+	defer auditNoPanic(t)
 	raw := []byte{0xFF, 'a', 'b'}
 	// one block, [8, 11): ends exactly on the last byte
 	out, err := decmpfsResourceForkAppleOffsetTable(appleTable([]uint32{8, 11}, raw), decmpfsTypeLZVNResource, 2)
@@ -100,6 +111,7 @@ func hfsTable(entries []uint32, payload []byte) []byte {
 }
 
 func TestAuditDecmpfs0x100TableBounds(t *testing.T) {
+	defer auditNoPanic(t)
 	raw := []byte{0xFF, 'a', 'b'}
 	// table ends at 0x100+4+8 = 0x10C; payload [0xC, 0xF)
 	out, err := decmpfsResourceForkOffsetTable0x100(hfsTable([]uint32{0xC, 0xF}, raw), decmpfsTypeLZVNResource, 2)
@@ -224,6 +236,49 @@ func TestAuditChunkContains(t *testing.T) {
 		if got := l.contains(tc.block, tc.count); got != tc.want {
 			t.Errorf("contains(%d, %d) = %v, want %v", tc.block, tc.count, got, tc.want)
 		}
+	}
+}
+
+// A chunk claiming a huge block count must not let a block below chunkAddr
+// wrap around into range.
+func TestAuditChunkContainsHugeChunk(t *testing.T) {
+	l := &chunkZeroLocation{chunkAddr: 10, chunkBlocks: ^uint64(0)}
+	if l.contains(8, 1) {
+		t.Error("block below the chunk accepted")
+	}
+	if !l.contains(10, 1) {
+		t.Error("first block of the chunk refused")
+	}
+}
+
+// Requests for more than one block are not rescued by the reuse pass, and a
+// hostile extent does not prevent them from being served inside the container.
+func TestAuditHostileExtentMultiBlockAllocation(t *testing.T) {
+	path := auditHostileImage(t, 1<<20, 0)
+	c, err := OpenContainerRW(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	v, err := c.OpenVolume(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	blk, err := v.nextFreeBlockN(2)
+	if err != nil {
+		t.Fatalf("2-block allocation failed because of a hostile extent: %v", err)
+	}
+	if !c.blockRangeInContainer(blk, 2) {
+		t.Fatalf("allocated range at %d outside the container", blk)
+	}
+}
+
+// An offset-table start beyond the fork is refused; one on its end is not.
+func TestAuditDecmpfsAppleTableStartPastFork(t *testing.T) {
+	defer auditNoPanic(t)
+	tbl := appleTable([]uint32{16, 16}, nil) // 8 bytes, table claims to end at 16
+	if _, err := decmpfsResourceForkAppleOffsetTable(tbl, decmpfsTypeLZVNResource, 0); err == nil {
+		t.Error("table start past the fork accepted")
 	}
 }
 

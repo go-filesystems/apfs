@@ -492,25 +492,17 @@ func decmpfsResourceForkAppleOffsetTable(rsrc []byte, cmpType uint32, expectedSi
 	if uint64(first) > uint64(len(rsrc)) {
 		return nil, fmt.Errorf("apfs: decmpfs rsrc(apple): offset table truncated (need %d bytes, have %d)", first, len(rsrc))
 	}
-	tableEnd := int(first)
 	numBlocks := int(first/4) - 1
 	if numBlocks <= 0 {
 		return nil, fmt.Errorf("apfs: decmpfs rsrc(apple): zero block count")
 	}
-	if tableEnd > len(rsrc) {
-		return nil, fmt.Errorf("apfs: decmpfs rsrc(apple): offset table truncated (need %d bytes, have %d)", tableEnd, len(rsrc))
-	}
 	out := make([]byte, 0, decmpfsOutCap(expectedSize, numBlocks))
-	prev := tableEnd
 	for i := 0; i < numBlocks; i++ {
 		if expectedSize > 0 && uint64(len(out)) >= expectedSize {
 			break // the rest would be truncated away below
 		}
 		offStart64 := uint64(binary.LittleEndian.Uint32(rsrc[i*4 : i*4+4]))
 		offEnd64 := uint64(binary.LittleEndian.Uint32(rsrc[(i+1)*4 : (i+1)*4+4]))
-		if offStart64 != uint64(prev) {
-			return nil, fmt.Errorf("apfs: decmpfs rsrc(apple): block %d start %d != expected %d", i, offStart64, prev)
-		}
 		if offEnd64 < offStart64 || offEnd64 > uint64(len(rsrc)) {
 			return nil, fmt.Errorf("apfs: decmpfs rsrc(apple): block %d range [%d,%d) out of fork length %d", i, offStart64, offEnd64, len(rsrc))
 		}
@@ -520,7 +512,6 @@ func decmpfsResourceForkAppleOffsetTable(rsrc []byte, cmpType uint32, expectedSi
 			return nil, fmt.Errorf("apfs: decmpfs rsrc(apple): block %d: %w", i, err)
 		}
 		out = append(out, decoded...)
-		prev = offEnd
 	}
 	if expectedSize > 0 && uint64(len(out)) > expectedSize {
 		out = out[:expectedSize]
