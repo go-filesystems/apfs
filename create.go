@@ -1159,6 +1159,12 @@ func (v *Volume) nextFreeBlockN(n uint64) (uint64, error) {
 		}
 		if ok {
 			candidate = free
+		} else if loc, lerr := v.c.locateChunkZero(); lerr != nil {
+			return 0, lerr
+		} else if loc != nil && loc.contains(candidate, 1) {
+			// The bitmap covers the candidate and has no free block at or
+			// after it: the candidate is allocated, not a bump position.
+			candidate = v.c.blockLimit()
 		}
 		if pass == 1 || n != 1 || v.c.blockRangeInContainer(candidate, 1) {
 			break

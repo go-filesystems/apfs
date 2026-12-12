@@ -173,9 +173,12 @@ func TestAuditNXSuperblockCheckpointAreas(t *testing.T) {
 			{"next == blocks", setArea(10, 8, 8, 0, 0), true},
 			{"next > blocks", setArea(10, 8, 9, 0, 0), false},
 			{"index+len == blocks", setArea(10, 8, 0, 4, 4), true},
-			{"index+len > blocks", setArea(10, 8, 0, 4, 5), false},
-			{"index+len wraps 32-bit", setArea(10, 8, 0, 0xFFFFFFFF, 2), false},
-			{"tree-described area is left alone", setArea(1<<63|5, 0xFFFFFFFF, 0xFFFFFFFF, 0, 0), true},
+			{"ring buffer wraps (index+len > blocks)", setArea(10, 8, 0, 4, 5), true},
+			{"len > blocks", setArea(10, 8, 0, 0, 9), false},
+			{"index > blocks", setArea(10, 8, 0, 9, 0), false},
+			{"index huge", setArea(10, 8, 0, 0xFFFFFFFF, 2), false},
+			{"tree-described area is left alone", setArea(5, 0x80000000|3, 0xFFFFFFFF, 0, 0), true},
+			{"top bit of the base without the flag", setArea(1<<63|5, 8, 0, 0, 0), false},
 		}
 		for _, c := range cases {
 			err := build(c.mut)
@@ -313,6 +316,31 @@ func TestAuditAllocationSurfacesBitmapReadFailure(t *testing.T) {
 	}
 	if _, err := v.nextFreeBlockN(1); err == nil {
 		t.Fatal("allocation succeeded although the bitmap could not be read")
+	}
+}
+
+// When the bitmap has exactly one free block left, the allocation after it is
+// refused: a cursor sitting on an allocated block is not a free block.
+func TestAuditAllocationRefusesWhenBitmapExhausted(t *testing.T) {
+	c, v := auditFreshVolume(t)
+	first, err := v.nextFreeBlockN(1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	limit := c.blockLimit()
+	if err := c.markBlocksAllocated(first+1, limit-first-1); err != nil {
+		t.Fatal(err)
+	}
+	v.allocCursor = 0
+	got, err := v.nextFreeBlockN(1)
+	if err != nil || got != first {
+		t.Fatalf("last free block: got %d, %v; want %d", got, err, first)
+	}
+	if err := c.markBlocksAllocated(got, 1); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := v.nextFreeBlockN(1); !errors.Is(err, ErrNoSpace) {
+		t.Fatalf("allocation on an exhausted bitmap: got block %d, %v; want ErrNoSpace", b, err)
 	}
 }
 

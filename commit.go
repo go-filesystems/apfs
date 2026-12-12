@@ -91,6 +91,9 @@ func (c *Container) Commit() error {
 	// these we copy each entry's source block forward at a fresh data
 	// slot, just bumping its obj header xid. This way the kext's lazy-
 	// created FQ trees survive our Commit unchanged.
+	if c.sb.xpDescBlocks&0x80000000 != 0 || c.sb.xpDataBlocks&0x80000000 != 0 {
+		return fmt.Errorf("apfs: Commit: non-contiguous checkpoint areas are not supported")
+	}
 	curCPMBlock, err := c.readBlock(c.sb.xpDescBase + uint64(c.sb.xpDescIndex))
 	if err != nil {
 		return fmt.Errorf("apfs: Commit: read current CheckpointMap: %w", err)
@@ -481,4 +484,3 @@ func updateNXSuperblockForCheckpoint(
 	binary.LittleEndian.PutUint32(block[144:148], dataIndex)
 	binary.LittleEndian.PutUint32(block[148:152], dataLen)
 }
-

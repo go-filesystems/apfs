@@ -149,7 +149,10 @@ func readNXSuperblock(block []byte) (*nxSuperblockNative, error) {
 	// The checkpoint areas are written at raw addresses (Commit, AddVolume,
 	// resize): both must lie inside the container. The top bit of the base
 	// flags a non-contiguous (tree-described) area, which is not a raw
-	// address and is left to the code that handles it.
+	// address and is left to the code that handles it (Commit refuses to
+	// write into one). The flag is the top bit of the BLOCK count, not of
+	// the base: a base with its top bit set and no flag is a raw address
+	// and is bounded like any other.
 	for _, a := range []struct {
 		name              string
 		base              uint64
@@ -159,7 +162,7 @@ func readNXSuperblock(block []byte) (*nxSuperblockNative, error) {
 		{"desc", sb.xpDescBase, sb.xpDescBlocks, sb.xpDescNext, sb.xpDescIndex, sb.xpDescLen},
 		{"data", sb.xpDataBase, sb.xpDataBlocks, sb.xpDataNext, sb.xpDataIndex, sb.xpDataLen},
 	} {
-		if a.base>>63 != 0 {
+		if a.blocks&0x80000000 != 0 {
 			continue
 		}
 		if sb.blockCount != 0 {
@@ -168,7 +171,9 @@ func readNXSuperblock(block []byte) (*nxSuperblockNative, error) {
 			}
 		}
 		// next/index/len are offsets into the area and drive raw writes.
-		if uint64(a.next) > uint64(a.blocks) || uint64(a.index)+uint64(a.size) > uint64(a.blocks) {
+		// The area is a ring buffer, so index+len may legitimately wrap:
+		// each cursor is bounded on its own, not their sum.
+		if uint64(a.next) > uint64(a.blocks) || uint64(a.index) > uint64(a.blocks) || uint64(a.size) > uint64(a.blocks) {
 			return nil, fmt.Errorf("apfs: NX SB: checkpoint %s cursor (next %d, index %d, len %d) outside its %d-block area", a.name, a.next, a.index, a.size, a.blocks)
 		}
 	}

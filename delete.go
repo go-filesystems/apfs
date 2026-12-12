@@ -652,7 +652,8 @@ func (v *Volume) removeExtentRefRecord(physBlock uint64) (freed bool, err error)
 		return out, nil
 	}
 	if !rootNode.IsLeaf() {
-		return freed, v.extentRefModifyLeafMultiLevel(rawRoot, rootNode, physBlock, modify)
+		mlErr := v.extentRefModifyLeafMultiLevel(rawRoot, rootNode, physBlock, modify)
+		return freed, mlErr
 	}
 	rootInfo, err := readRootBTreeInfo(rawRoot)
 	if err != nil {
