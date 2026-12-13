@@ -32,6 +32,7 @@ package filesystem_apfs
 
 import (
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"hash/crc32"
 	"os"
@@ -81,7 +82,7 @@ func (v *Volume) CreateFile(parentOID uint64, name string, data []byte) (uint64,
 	if err != nil {
 		return 0, err
 	}
-	firstBlock, err := v.nextFreeBlock()
+	firstBlock, err := v.nextFreeBlockN(extBlocks)
 	if err != nil {
 		return 0, err
 	}
@@ -1063,6 +1064,49 @@ func alignUpU64(n, align uint64) uint64 {
 //     don't clobber blocks Apple's metadata or any other allocator
 //     has reserved on Apple-produced containers — N-5).
 func (v *Volume) nextFreeBlock() (uint64, error) {
+	return v.nextFreeBlockN(1)
+}
+
+// ErrNoSpace is returned when an allocation would fall outside the
+// container (full volume, or an on-disk address that points past it).
+var ErrNoSpace = errors.New("apfs: no space inside the container")
+
+// blockLimit is the number of blocks the container really has: the
+// superblock's nx_block_count, further capped by the backing store's own
+// size when it is known. Every write address is checked against it.
+func (c *Container) blockLimit() uint64 {
+	bs := uint64(c.sb.blockSize)
+	if bs == 0 {
+		return 0
+	}
+	limit := c.sb.blockCount
+	// byte addresses are int64(block*bs): keep block*bs from wrapping.
+	if max := uint64(1<<63-1) / bs; limit > max {
+		limit = max
+	}
+	if n := c.imageSize(); n > 0 {
+		if byImage := uint64(n) / bs; byImage < limit {
+			limit = byImage
+		}
+	}
+	return limit
+}
+
+// blockRangeInContainer reports whether [block, block+count) lies inside
+// the container, with overflow-checked arithmetic. On-disk addresses are
+// attacker-controlled; nothing is written past this bound.
+func (c *Container) blockRangeInContainer(block, count uint64) bool {
+	end := block + count
+	if end < block {
+		return false
+	}
+	return end <= c.blockLimit()
+}
+
+// nextFreeBlockN is nextFreeBlock for an allocation of n contiguous
+// blocks; it refuses (rather than hands out) a range that does not fit
+// inside the container.
+func (v *Volume) nextFreeBlockN(n uint64) (uint64, error) {
 	candidate := uint64(formatMetadataBlocks)
 	if v.allocCursor > candidate {
 		candidate = v.allocCursor
@@ -1075,7 +1119,17 @@ func (v *Volume) nextFreeBlock() (uint64, error) {
 				return nil
 			}
 			if ext, ok := decodeFileExtent(k, val); ok {
-				end := ext.physBlock + (ext.length+v.physicalBlockSize()-1)/v.physicalBlockSize()
+				bsz := v.physicalBlockSize()
+				span := ext.length / bsz
+				if ext.length%bsz != 0 {
+					span++
+				}
+				// A hostile extent outside the container must not steer
+				// the allocator: it is ignored here (and never written).
+				if !v.c.blockRangeInContainer(ext.physBlock, span) {
+					return nil
+				}
+				end := ext.physBlock + span
 				if end > highest {
 					highest = end
 				}
@@ -1099,10 +1153,29 @@ func (v *Volume) nextFreeBlock() (uint64, error) {
 	// previously-written file payloads) that don't fit our hardcoded
 	// formatMetadataBlocks assumption, and the bitmap is the only
 	// authoritative source for "actually free".
-	if free, ok, err := v.c.firstFreeBlockAtOrAfter(candidate); err != nil {
-		return 0, err
-	} else if ok {
-		candidate = free
+	// A single-block request whose bump cursor ran off the end gets a
+	// second pass from the start, reusing space freed below the cursor.
+	start := candidate
+	for pass := 0; pass < 2; pass++ {
+		free, ok, err := v.c.firstFreeBlockAtOrAfter(start)
+		if err != nil {
+			return 0, err
+		}
+		if ok {
+			candidate = free
+		} else if loc, lerr := v.c.locateChunkZero(); lerr == nil && loc != nil && loc.contains(candidate, 1) {
+			// (a read failure would already have been returned just above)
+			// The bitmap covers the candidate and has no free block at or
+			// after it: the candidate is allocated, not a bump position.
+			candidate = v.c.blockLimit()
+		}
+		if pass == 1 || n != 1 || v.c.blockRangeInContainer(candidate, 1) {
+			break
+		}
+		start = uint64(formatMetadataBlocks)
+	}
+	if !v.c.blockRangeInContainer(candidate, n) {
+		return 0, fmt.Errorf("apfs: allocate %d block(s) at %d: %w", n, candidate, ErrNoSpace)
 	}
 	v.allocCursor = candidate
 	return candidate, nil
@@ -1157,7 +1230,7 @@ func (c *Container) markBlocksAllocated(block, count uint64) error {
 	if err != nil || loc == nil {
 		return err
 	}
-	if block < loc.chunkAddr || block+count > loc.chunkAddr+loc.chunkBlocks {
+	if !loc.contains(block, count) {
 		// Multi-chunk allocs aren't supported yet; for small containers
 		// chunk 0 covers the whole device so this never fires.
 		return nil
@@ -1226,6 +1299,25 @@ type chunkZeroLocation struct {
 	chunkBlocks uint64
 }
 
+// contains reports whether [block, block+count) lies inside chunk 0's
+// bitmap, overflow-checked (block and count may come from a hostile image).
+func (l *chunkZeroLocation) contains(block, count uint64) bool {
+	if block < l.chunkAddr {
+		return false
+	}
+	rel := block - l.chunkAddr
+	end := rel + count
+	return end >= rel && end <= l.chunkBlocks
+}
+
+// spacemanAddrOffsetOK reports whether sm_cib_addr_offset leaves room for one
+// 8-byte address in a block of n bytes. The sum is taken in uint64: through
+// int it wraps negative on a 32-bit build (0xFFFFFFFC + 8) and the slice
+// that follows panics.
+func spacemanAddrOffsetOK(off uint32, n int) bool {
+	return off != 0 && uint64(off)+8 <= uint64(n)
+}
+
 // locateChunkZero resolves the spaceman → CIB[0] → chunk_info[0] →
 // bitmap chain and returns the bytes + paddrs of each block. Returns
 // (nil, nil) when the chain isn't fully resolvable (e.g. no spaceman,
@@ -1262,7 +1354,7 @@ func (c *Container) locateChunkZero() (*chunkZeroLocation, error) {
 		return nil, nil
 	}
 	addrOffset := binary.LittleEndian.Uint32(smBlock[0x50:0x54])
-	if addrOffset == 0 || int(addrOffset)+8 > len(smBlock) {
+	if !spacemanAddrOffsetOK(addrOffset, len(smBlock)) {
 		return nil, nil
 	}
 	cibPaddr := binary.LittleEndian.Uint64(smBlock[addrOffset : addrOffset+8])
@@ -1285,6 +1377,11 @@ func (c *Container) locateChunkZero() (*chunkZeroLocation, error) {
 	bitmap, err := c.readBlockRaw(bitmapPaddr) // a raw bitmap, not an object: no o_cksum
 	if err != nil {
 		return nil, fmt.Errorf("apfs: alloc: read chunk bitmap at paddr %d: %w", bitmapPaddr, err)
+	}
+	// ci_block_count is an on-disk number; the bitmap block holds only
+	// len(bitmap)*8 bits. Never index past it.
+	if maxBits := uint64(len(bitmap)) * 8; chunkBlocks > maxBits {
+		chunkBlocks = maxBits
 	}
 	return &chunkZeroLocation{
 		smPaddr:     smPaddr,

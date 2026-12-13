@@ -419,14 +419,15 @@ func decmpfsResourceFork(rsrc []byte, cmpType uint32, expectedSize uint64) ([]by
 			break // the rest would be truncated away below
 		}
 		descOff := descBase + i*8
-		off := int(binary.LittleEndian.Uint32(rsrc[descOff : descOff+4]))
-		length := int(binary.LittleEndian.Uint32(rsrc[descOff+4 : descOff+8]))
-		chunkStart := descRefBase + off
-		chunkEnd := chunkStart + length
-		if chunkStart < 0 || chunkEnd > len(rsrc) || chunkStart > chunkEnd {
-			return nil, fmt.Errorf("apfs: decmpfs rsrc: block %d range [%d, %d) out of fork length %d", i, chunkStart, chunkEnd, len(rsrc))
+		// uint64 arithmetic: int(u32) goes negative / wraps on 32-bit.
+		off := uint64(binary.LittleEndian.Uint32(rsrc[descOff : descOff+4]))
+		length := uint64(binary.LittleEndian.Uint32(rsrc[descOff+4 : descOff+8]))
+		chunkStart64 := uint64(descRefBase) + off
+		chunkEnd64 := chunkStart64 + length
+		if chunkEnd64 > uint64(len(rsrc)) {
+			return nil, fmt.Errorf("apfs: decmpfs rsrc: block %d range [%d, %d) out of fork length %d", i, chunkStart64, chunkEnd64, len(rsrc))
 		}
-		chunk := rsrc[chunkStart:chunkEnd]
+		chunk := rsrc[chunkStart64:chunkEnd64]
 		decoded, err := decmpfsDecodeRsrcChunk(chunk, cmpType)
 		if err != nil {
 			return nil, fmt.Errorf("apfs: decmpfs rsrc: block %d: %w", i, err)
@@ -486,34 +487,31 @@ func decmpfsResourceForkAppleOffsetTable(rsrc []byte, cmpType uint32, expectedSi
 	if first < 8 || first%4 != 0 {
 		return nil, fmt.Errorf("apfs: decmpfs rsrc(apple): bad table start 0x%x", first)
 	}
-	tableEnd := int(first)
+	// Compare as uint64 before converting: int(first) goes negative on
+	// 32-bit platforms for first >= 0x80000000.
+	if uint64(first) > uint64(len(rsrc)) {
+		return nil, fmt.Errorf("apfs: decmpfs rsrc(apple): offset table truncated (need %d bytes, have %d)", first, len(rsrc))
+	}
 	numBlocks := int(first/4) - 1
 	if numBlocks <= 0 {
 		return nil, fmt.Errorf("apfs: decmpfs rsrc(apple): zero block count")
 	}
-	if tableEnd > len(rsrc) {
-		return nil, fmt.Errorf("apfs: decmpfs rsrc(apple): offset table truncated (need %d bytes, have %d)", tableEnd, len(rsrc))
-	}
 	out := make([]byte, 0, decmpfsOutCap(expectedSize, numBlocks))
-	prev := tableEnd
 	for i := 0; i < numBlocks; i++ {
 		if expectedSize > 0 && uint64(len(out)) >= expectedSize {
 			break // the rest would be truncated away below
 		}
-		offStart := int(binary.LittleEndian.Uint32(rsrc[i*4 : i*4+4]))
-		offEnd := int(binary.LittleEndian.Uint32(rsrc[(i+1)*4 : (i+1)*4+4]))
-		if offStart != prev {
-			return nil, fmt.Errorf("apfs: decmpfs rsrc(apple): block %d start %d != expected %d", i, offStart, prev)
+		offStart64 := uint64(binary.LittleEndian.Uint32(rsrc[i*4 : i*4+4]))
+		offEnd64 := uint64(binary.LittleEndian.Uint32(rsrc[(i+1)*4 : (i+1)*4+4]))
+		if offEnd64 < offStart64 || offEnd64 > uint64(len(rsrc)) {
+			return nil, fmt.Errorf("apfs: decmpfs rsrc(apple): block %d range [%d,%d) out of fork length %d", i, offStart64, offEnd64, len(rsrc))
 		}
-		if offEnd < offStart || offEnd > len(rsrc) {
-			return nil, fmt.Errorf("apfs: decmpfs rsrc(apple): block %d range [%d,%d) out of fork length %d", i, offStart, offEnd, len(rsrc))
-		}
+		offStart, offEnd := int(offStart64), int(offEnd64)
 		decoded, err := decmpfsDecodeRsrcOffsetChunkSized(rsrc[offStart:offEnd], cmpType, chunkRawBytes(expectedSize, len(out)))
 		if err != nil {
 			return nil, fmt.Errorf("apfs: decmpfs rsrc(apple): block %d: %w", i, err)
 		}
 		out = append(out, decoded...)
-		prev = offEnd
 	}
 	if expectedSize > 0 && uint64(len(out)) > expectedSize {
 		out = out[:expectedSize]
@@ -556,14 +554,14 @@ func decmpfsResourceForkOffsetTable0x100(rsrc []byte, cmpType uint32, expectedSi
 		}
 		startEntry := tableStart + i*4
 		endEntry := startEntry + 4
-		offStart := int(binary.LittleEndian.Uint32(rsrc[startEntry:endEntry]))
-		offEnd := int(binary.LittleEndian.Uint32(rsrc[endEntry : endEntry+4]))
+		offStart := uint64(binary.LittleEndian.Uint32(rsrc[startEntry:endEntry]))
+		offEnd := uint64(binary.LittleEndian.Uint32(rsrc[endEntry : endEntry+4]))
 		if offEnd < offStart {
 			return nil, fmt.Errorf("apfs: decmpfs rsrc(offset): block %d has end<start (%d<%d)", i, offEnd, offStart)
 		}
-		chunkStart := dataOffset + offStart
-		chunkEnd := dataOffset + offEnd
-		if chunkStart < tableEnd || chunkEnd > len(rsrc) {
+		chunkStart := uint64(dataOffset) + offStart
+		chunkEnd := uint64(dataOffset) + offEnd
+		if chunkStart < uint64(tableEnd) || chunkEnd > uint64(len(rsrc)) {
 			return nil, fmt.Errorf("apfs: decmpfs rsrc(offset): block %d range [%d,%d) out of fork length %d", i, chunkStart, chunkEnd, len(rsrc))
 		}
 		chunk := rsrc[chunkStart:chunkEnd]

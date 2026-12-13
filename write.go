@@ -129,6 +129,9 @@ func nodeValueRange(r *nodeReader, idx int) (tocOff, start, end int, err error) 
 		return 0, 0, 0, fmt.Errorf("apfs: nodeValueRange: index %d out of range", idx)
 	}
 	tocEntryOff := r.tocBase + idx*8
+	if tocEntryOff < 0 || tocEntryOff+8 > len(r.node.data) {
+		return 0, 0, 0, fmt.Errorf("apfs: nodeValueRange: table entry %d lies outside the node", idx)
+	}
 	toc := readKVLoc(r.node.data[tocEntryOff : tocEntryOff+8])
 	if toc.val.off == nlocOff {
 		return 0, 0, 0, fmt.Errorf("apfs: nodeValueRange: entry %d removed", idx)
@@ -137,6 +140,10 @@ func nodeValueRange(r *nodeReader, idx int) (tocOff, start, end int, err error) 
 	// the value's START. Mirror nodeReader.valueAt's interpretation.
 	startInData := r.valBase - int(toc.val.off)
 	endInData := startInData + int(toc.val.len)
+	if startInData < 0 || endInData < startInData || endInData > len(r.node.data) {
+		return 0, 0, 0, fmt.Errorf("apfs: nodeValueRange: value of entry %d (offset %d, length %d) lies outside the node",
+			idx, toc.val.off, toc.val.len)
+	}
 	// Translate from data-relative to block-relative: data starts at
 	// objPhysSize + btreeNodeHeaderSize within the block.
 	dataBase := objPhysSize + btreeNodeHeaderSize
@@ -311,6 +318,9 @@ func (v *Volume) writeFileInPlaceLocked(inode Inode, data []byte) error {
 	for _, ext := range extents {
 		if cursor >= len(data) {
 			break
+		}
+		if err := v.c.checkExtentInContainer(ext.physBlock, ext.length, bs); err != nil {
+			return fmt.Errorf("apfs: WriteFileInPlace: %w", err)
 		}
 		chunk := data[cursor:]
 		if uint64(len(chunk)) > ext.length {

@@ -257,3 +257,8 @@ type blockRWBackend struct {
 func (b *blockRWBackend) ReadAt(p []byte, off int64) (int, error)  { return b.rw.ReadAt(p, off) }
 func (b *blockRWBackend) WriteAt(p []byte, off int64) (int, error) { return b.rw.WriteAt(p, off) }
 func (b *blockRWBackend) Close() error                             { return b.rw.Close() }
+
+// Size reports the device's real size (math.MaxInt64 when it cannot say), so
+// the container's write bound is the device and not the image's own,
+// attacker-controlled, nx_block_count.
+func (b *blockRWBackend) Size() int64 { return deviceSize(b.rw) }

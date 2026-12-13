@@ -142,12 +142,16 @@ func (v *Volume) deleteFileLocked(parentOID uint64, name string) error {
 	//    ci_free_count + sm_free_count. Also remove from extent-ref tree.
 	totalFreedBlocks := uint64(0)
 	for _, ext := range extents {
+		freed, err := v.removeExtentRefRecord(ext.physBlock)
+		if err != nil {
+			return fmt.Errorf("apfs: DeleteFile: remove extentref for %d: %w", ext.physBlock, err)
+		}
+		if !freed {
+			continue // still referenced by a clone: keep the blocks allocated
+		}
 		if err := v.c.markBlocksFreed(ext.physBlock, ext.blockCount); err != nil {
 			return fmt.Errorf("apfs: DeleteFile: free extent at %d (%d blocks): %w",
 				ext.physBlock, ext.blockCount, err)
-		}
-		if err := v.removeExtentRefRecord(ext.physBlock); err != nil {
-			return fmt.Errorf("apfs: DeleteFile: remove extentref for %d: %w", ext.physBlock, err)
 		}
 		totalFreedBlocks += ext.blockCount
 	}
@@ -556,7 +560,7 @@ func (c *Container) markBlocksFreed(block, count uint64) error {
 	if err != nil || loc == nil {
 		return err
 	}
-	if block < loc.chunkAddr || block+count > loc.chunkAddr+loc.chunkBlocks {
+	if !loc.contains(block, count) {
 		return nil
 	}
 	dirty := false
@@ -601,64 +605,77 @@ func (c *Container) markBlocksFreed(block, count uint64) error {
 // the volume's extent-ref tree (PHYSICAL B-tree at apsb.extentRefOID)
 // and removes it. Used by DeleteFile to keep the extent-ref tree
 // consistent with the live extent set.
-func (v *Volume) removeExtentRefRecord(physBlock uint64) error {
+//
+// Reference counts (j_phys_ext_val_t.refcnt, Apple File System Reference):
+// a clone shares its physical extents with the original, so the record
+// carries refcnt > 1. In that case this call only decrements refcnt and
+// reports freed=false — the blocks must stay allocated for the other
+// owner. freed=true means the last reference is gone (record removed, or
+// no record existed) and the caller must release the blocks.
+func (v *Volume) removeExtentRefRecord(physBlock uint64) (freed bool, err error) {
 	if v.c.w == nil {
-		return ErrReadOnly
+		return false, ErrReadOnly
 	}
 	if v.apsb == nil || v.apsb.extentRefOID == 0 {
-		return nil
+		return true, nil
 	}
 	bs := v.physicalBlockSize()
 	rootPaddr := v.apsb.extentRefOID
 	rawRoot, err := v.c.readBlock(rootPaddr)
 	if err != nil {
-		return fmt.Errorf("apfs: extentref free: read root: %w", err)
+		return false, fmt.Errorf("apfs: extentref free: read root: %w", err)
 	}
 	rootNode, err := readBTreeNode(rawRoot)
 	if err != nil {
-		return err
+		return false, err
+	}
+	target := encodePhysExtKey(physBlock)
+	freed = true
+	modify := func(existing []fsLeafKV) ([]fsLeafKV, error) {
+		out := existing[:0]
+		for _, e := range existing {
+			if bytesEqual(e.key, target) {
+				if len(e.val) >= 20 {
+					if rc := int32(binary.LittleEndian.Uint32(e.val[16:20])); rc > 1 {
+						nv := append([]byte(nil), e.val...)
+						binary.LittleEndian.PutUint32(nv[16:20], uint32(rc-1))
+						e.val = nv
+						freed = false
+						out = append(out, e)
+						continue
+					}
+				}
+				continue // last reference: drop
+			}
+			out = append(out, e)
+		}
+		return out, nil
 	}
 	if !rootNode.IsLeaf() {
-		return v.extentRefModifyLeafMultiLevel(rawRoot, rootNode, physBlock, func(existing []fsLeafKV) ([]fsLeafKV, error) {
-			target := encodePhysExtKey(physBlock)
-			out := existing[:0]
-			for _, e := range existing {
-				if bytesEqual(e.key, target) {
-					continue // drop
-				}
-				out = append(out, e)
-			}
-			return out, nil
-		})
+		mlErr := v.extentRefModifyLeafMultiLevel(rawRoot, rootNode, physBlock, modify)
+		return freed, mlErr
 	}
 	rootInfo, err := readRootBTreeInfo(rawRoot)
 	if err != nil {
-		return err
+		return false, err
 	}
 	existing, err := readAllLeafEntries(rootNode, rootInfo)
 	if err != nil {
-		return err
+		return false, err
 	}
-	target := encodePhysExtKey(physBlock)
-	out := existing[:0]
-	for _, e := range existing {
-		if bytesEqual(e.key, target) {
-			continue // drop
-		}
-		out = append(out, e)
-	}
+	out, _ := modify(existing)
 	leafXID := rootNode.hdr.xid
 	if leafXID == 0 {
 		leafXID = defaultFormatXID
 	}
 	newLeaf, err := emitPhysicalBTreeLeafExplicit(out, int(bs), rootPaddr, leafXID, objTypeBlockRefTree)
 	if err != nil {
-		return fmt.Errorf("apfs: extentref free: emit: %w", err)
+		return false, fmt.Errorf("apfs: extentref free: emit: %w", err)
 	}
 	if _, err := v.c.w.WriteAt(newLeaf, int64(rootPaddr*bs)); err != nil {
-		return fmt.Errorf("apfs: extentref free: write: %w", err)
+		return false, fmt.Errorf("apfs: extentref free: write: %w", err)
 	}
-	return nil
+	return freed, nil
 }
 
 // bumpAPSBNumFiles adjusts the APSB's apfs_num_files field (offset

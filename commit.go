@@ -91,6 +91,9 @@ func (c *Container) Commit() error {
 	// these we copy each entry's source block forward at a fresh data
 	// slot, just bumping its obj header xid. This way the kext's lazy-
 	// created FQ trees survive our Commit unchanged.
+	if c.sb.xpDescBlocks&0x80000000 != 0 || c.sb.xpDataBlocks&0x80000000 != 0 {
+		return fmt.Errorf("apfs: Commit: non-contiguous checkpoint areas are not supported")
+	}
 	curCPMBlock, err := c.readBlock(c.sb.xpDescBase + uint64(c.sb.xpDescIndex))
 	if err != nil {
 		return fmt.Errorf("apfs: Commit: read current CheckpointMap: %w", err)
@@ -132,6 +135,13 @@ func (c *Container) Commit() error {
 	descCheckpointMap := c.sb.xpDescBase + uint64(descIndex)
 	descNXSBCopy := c.sb.xpDescBase + uint64(descIndex) + 1
 	dataBase := c.sb.xpDataBase + uint64(dataIndex)
+	// The areas come from the on-disk superblock: bound what is about to be
+	// written against the container (and the backing store), not only against
+	// the possibly-zero or hostile nx_block_count read at open.
+	if !c.blockRangeInContainer(descCheckpointMap, uint64(commitDescLen)) ||
+		!c.blockRangeInContainer(dataBase, uint64(commitDataLen)) {
+		return fmt.Errorf("apfs: Commit: checkpoint write range outside the container: %w", ErrNoSpace)
+	}
 
 	// Step 3: copy each ephemeral block forward, bumping its xid, and
 	// build the new CPM entry list with the new paddrs.
@@ -413,7 +423,7 @@ func parseCPMEntries(cpm []byte) ([]cpmEntry, error) {
 	count := binary.LittleEndian.Uint32(cpm[off+4 : off+8])
 	base := off + 8
 	const entrySize = 40
-	if base+int(count)*entrySize > len(cpm) {
+	if uint64(count)*entrySize > uint64(len(cpm)-base) {
 		return nil, fmt.Errorf("CheckpointMap count %d exceeds block size", count)
 	}
 	out := make([]cpmEntry, count)
@@ -481,4 +491,3 @@ func updateNXSuperblockForCheckpoint(
 	binary.LittleEndian.PutUint32(block[144:148], dataIndex)
 	binary.LittleEndian.PutUint32(block[148:152], dataLen)
 }
-

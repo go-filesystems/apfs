@@ -101,14 +101,17 @@ func (v *Volume) SetXAttrStream(targetOID uint64, name string, payload []byte) e
 			return fmt.Errorf("apfs: SetXAttrStream: decode old extent")
 		}
 		oldBlocks := (oldExt.length + bs - 1) / bs
-		if err := v.c.markBlocksFreed(oldExt.physBlock, oldBlocks); err != nil {
-			return fmt.Errorf("apfs: SetXAttrStream: free old extent at %d: %w", oldExt.physBlock, err)
-		}
-		if err := v.removeExtentRefRecord(oldExt.physBlock); err != nil {
+		freed, err := v.removeExtentRefRecord(oldExt.physBlock)
+		if err != nil {
 			return fmt.Errorf("apfs: SetXAttrStream: remove old extent-ref: %w", err)
 		}
-		if err := v.bumpFSAllocCount(-int64(oldBlocks)); err != nil {
-			return fmt.Errorf("apfs: SetXAttrStream: decrement alloc count: %w", err)
+		if freed {
+			if err := v.c.markBlocksFreed(oldExt.physBlock, oldBlocks); err != nil {
+				return fmt.Errorf("apfs: SetXAttrStream: free old extent at %d: %w", oldExt.physBlock, err)
+			}
+			if err := v.bumpFSAllocCount(-int64(oldBlocks)); err != nil {
+				return fmt.Errorf("apfs: SetXAttrStream: decrement alloc count: %w", err)
+			}
 		}
 		toRemoveKeys = append(toRemoveKeys, oldExtKey, encodeDStreamIDKey(oldXattrObjID))
 	}
@@ -123,7 +126,7 @@ func (v *Volume) SetXAttrStream(targetOID uint64, name string, payload []byte) e
 		allocSize = bs
 	}
 	extBlocks := allocSize / bs
-	firstBlock, err := v.nextFreeBlock()
+	firstBlock, err := v.nextFreeBlockN(extBlocks)
 	if err != nil {
 		return err
 	}

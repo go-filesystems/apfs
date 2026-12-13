@@ -169,6 +169,13 @@ func (c *Container) resizeLocked(newSizeBytes int64, dir resizeDirection) error 
 			ErrResizeUnsupported, cur, newBlocks, blocksPerChunkConst)
 	}
 
+	// The descriptor-area superblock copy is rewritten at an address taken
+	// from the superblock: refuse before anything is written if it lies
+	// outside the container.
+	if !c.blockRangeInContainer(c.sb.xpDescBase+uint64(c.sb.xpDescIndex)+1, 1) {
+		return fmt.Errorf("apfs: resize: NX SB copy outside the container: %w", ErrNoSpace)
+	}
+
 	loc, err := c.locateChunkZero()
 	if err != nil {
 		return fmt.Errorf("apfs: resize: locate chunk 0: %w", err)
@@ -298,6 +305,11 @@ func (c *Container) resizeLocked(newSizeBytes int64, dir resizeDirection) error 
 // already reflects the new size, and the caller is presumed to have
 // pre-sized the buffer.
 func truncateBackend(w containerWriter, newSizeBytes int64) error {
+	// The container's writer is the bounded fence around the backend;
+	// resizing reshapes the backend itself, not a bounded write.
+	if b, ok := w.(*boundedWriter); ok {
+		w = b.w
+	}
 	if t, ok := w.(truncator); ok {
 		return t.Truncate(newSizeBytes)
 	}
