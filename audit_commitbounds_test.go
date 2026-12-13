@@ -31,8 +31,8 @@ func TestAuditResizeRefusesDescOutsideContainer(t *testing.T) {
 	}
 	defer c.Close()
 	c.sb.xpDescBase = 1 << 28
-	if err := c.Resize(1 << 22); err == nil {
-		t.Error("Resize accepted a descriptor area outside the container")
+	if err := c.Resize(1 << 24); !errors.Is(err, ErrNoSpace) { // grow: reaches the write
+		t.Errorf("Resize with a descriptor area outside the container: got %v, want ErrNoSpace", err)
 	}
 	st, err := os.Stat(path)
 	if err != nil {

@@ -169,6 +169,13 @@ func (c *Container) resizeLocked(newSizeBytes int64, dir resizeDirection) error 
 			ErrResizeUnsupported, cur, newBlocks, blocksPerChunkConst)
 	}
 
+	// The descriptor-area superblock copy is rewritten at an address taken
+	// from the superblock: refuse before anything is written if it lies
+	// outside the container.
+	if !c.blockRangeInContainer(c.sb.xpDescBase+uint64(c.sb.xpDescIndex)+1, 1) {
+		return fmt.Errorf("apfs: resize: NX SB copy outside the container: %w", ErrNoSpace)
+	}
+
 	loc, err := c.locateChunkZero()
 	if err != nil {
 		return fmt.Errorf("apfs: resize: locate chunk 0: %w", err)
@@ -270,9 +277,6 @@ func (c *Container) resizeLocked(newSizeBytes int64, dir resizeDirection) error 
 	// Current desc-area NX SB copy lives at xpDescBase + xpDescIndex + 1
 	// (the slot immediately after the current CheckpointMap).
 	descNXSBCopy := c.sb.xpDescBase + uint64(c.sb.xpDescIndex) + 1
-	if !c.blockRangeInContainer(descNXSBCopy, 1) {
-		return fmt.Errorf("apfs: resize: NX SB copy at block %d outside the container: %w", descNXSBCopy, ErrNoSpace)
-	}
 	if _, err := c.w.WriteAt(sb0, int64(descNXSBCopy*bs)); err != nil {
 		return fmt.Errorf("apfs: resize: write NX SB copy: %w", err)
 	}
