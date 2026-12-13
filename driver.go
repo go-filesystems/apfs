@@ -353,7 +353,7 @@ func (d *driver) WriteFile(path string, data []byte, perm os.FileMode) error {
 		}
 		return d.v.OverwriteFile(fileOID, data)
 	}
-	_, err = d.v.CreateFile(parentOID, name, data)
+	_, err = d.v.CreateFileMode(parentOID, name, data, uint16(perm.Perm()))
 	return err
 }
 

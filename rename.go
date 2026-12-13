@@ -130,9 +130,15 @@ func (v *Volume) Rename(oldParentOID uint64, oldName string, newParentOID uint64
 	if len(inodeVal) < 60 {
 		return fmt.Errorf("apfs: Rename: inode val too short")
 	}
-	nlink := binary.LittleEndian.Uint32(inodeVal[56:60])
-	if nlink != 1 {
-		return fmt.Errorf("apfs: Rename: inode %d has nlink=%d (only nlink=1 supported)", fileID, nlink)
+	// The 32-bit field at offset 56 is a union: nlink for a regular file,
+	// nchildren for a directory. Only the former is a link count.
+	if len(inodeVal) >= 82 && binary.LittleEndian.Uint16(inodeVal[80:82])&0xF000 != 0x4000 {
+		nlink := binary.LittleEndian.Uint32(inodeVal[56:60])
+		if nlink != 1 {
+			return fmt.Errorf("apfs: Rename: inode %d has nlink=%d (only nlink=1 supported)", fileID, nlink)
+		}
+	} else if len(inodeVal) < 82 {
+		return fmt.Errorf("apfs: Rename: inode val too short for mode")
 	}
 
 	// 4. Build the updated records:

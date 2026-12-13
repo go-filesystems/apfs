@@ -162,9 +162,12 @@ func (v *Volume) OverwriteFile(oid uint64, newData []byte) error {
 	if err != nil {
 		return fmt.Errorf("apfs: OverwriteFile: enumerate extents: %w", err)
 	}
-	if len(extents) == 0 {
-		return fmt.Errorf("apfs: OverwriteFile: file %d has no extents", oid)
+	if len(extents) == 0 && len(newData) == 0 {
+		// Nothing stored and nothing to store: only the size can differ.
+		return v.updateInodeSizeOnDisk(oid, 0)
 	}
+	// A file with no extents (created empty, or emptied by Truncate(0)) has
+	// a capacity of zero: the grow path below allocates its first extent.
 	sort.Slice(extents, func(i, j int) bool { return extents[i].logical < extents[j].logical })
 
 	existingCap := uint64(0)
@@ -341,6 +344,11 @@ func (v *Volume) updateInodeSizeAndAllocedOnDisk(oid, newSize, newAllocedSize ui
 	xfieldRel, ok := findDStreamSizeOffset(val[inodeBaseLen:])
 	if !ok {
 		return fmt.Errorf("apfs: update inode (%d): no J_DSTREAM xfield", oid)
+	}
+	// The three stores below reach +32 inside the dstream; a shortened value
+	// must not let them spill over the next bytes of the leaf.
+	if xfieldRel < 0 || inodeBaseLen+xfieldRel+32 > len(val) {
+		return fmt.Errorf("apfs: update inode (%d): J_DSTREAM xfield truncated", oid)
 	}
 	binary.LittleEndian.PutUint64(val[inodeBaseLen+xfieldRel:inodeBaseLen+xfieldRel+8], newSize)
 	binary.LittleEndian.PutUint64(val[inodeBaseLen+xfieldRel+8:inodeBaseLen+xfieldRel+16], newAllocedSize)
