@@ -305,6 +305,11 @@ func (c *Container) resizeLocked(newSizeBytes int64, dir resizeDirection) error 
 // already reflects the new size, and the caller is presumed to have
 // pre-sized the buffer.
 func truncateBackend(w containerWriter, newSizeBytes int64) error {
+	// The container's writer is the bounded fence around the backend;
+	// resizing reshapes the backend itself, not a bounded write.
+	if b, ok := w.(*boundedWriter); ok {
+		w = b.w
+	}
 	if t, ok := w.(truncator); ok {
 		return t.Truncate(newSizeBytes)
 	}

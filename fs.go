@@ -302,7 +302,7 @@ func OpenContainerRW(path string) (*Container, error) {
 		f.Close()
 		return nil, err
 	}
-	c.w = f
+	c.w = c.guardWriter(f)
 	return c, nil
 }
 
@@ -316,7 +316,7 @@ func OpenContainerFromBackend(r containerReader) (*Container, error) {
 		return nil, err
 	}
 	if w, ok := r.(containerWriter); ok {
-		c.w = w
+		c.w = c.guardWriter(w)
 	}
 	return c, nil
 }

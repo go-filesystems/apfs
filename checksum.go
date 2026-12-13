@@ -223,6 +223,6 @@ func openAutoFrom(f *os.File, rd containerReader, wr containerWriter, opts Optio
 		f.Close()
 		return nil, err
 	}
-	c.w = w
+	c.w = c.guardWriter(w)
 	return c, nil
 }
