@@ -60,31 +60,39 @@ const gptSectorSize = 512
 //
 // f is the opened image; its size (via Stat) bounds the parser.
 func findAPFSPartitionOffset(f *os.File) (int64, error) {
+	off, _, err := findAPFSPartitionExtent(f)
+	return off, err
+}
+
+// findAPFSPartitionExtent is findAPFSPartitionOffset that also returns the
+// partition's length in bytes (0 when the image is naked or the length is
+// unknown), so a writer can be fenced inside the partition.
+func findAPFSPartitionExtent(f *os.File) (int64, int64, error) {
 	info, err := f.Stat()
 	if err != nil {
-		return 0, fmt.Errorf("apfs: gpt: stat image: %w", err)
+		return 0, 0, fmt.Errorf("apfs: gpt: stat image: %w", err)
 	}
 	deviceSize := info.Size()
 	if deviceSize <= 0 {
 		// Empty / unstattable image: behave like a naked container.
-		return 0, nil
+		return 0, 0, nil
 	}
 	part, err := gpt.ByType(f, deviceSize, gpt.AppleAPFSGUID)
 	if err == nil {
-		return part.StartOffset, nil
+		return part.StartOffset, part.Length, nil
 	}
 	if errors.Is(err, gpt.ErrNoTable) {
 		// Not partitioned at all: naked APFS image at offset 0.
-		return 0, nil
+		return 0, 0, nil
 	}
 	if errors.Is(err, gpt.ErrNotFound) {
 		// A partition table exists but carries no Apple_APFS entry. Surface
 		// a clear error rather than reading garbage at offset 0.
-		return 0, fmt.Errorf("apfs: gpt: image is partitioned but has no Apple_APFS partition")
+		return 0, 0, fmt.Errorf("apfs: gpt: image is partitioned but has no Apple_APFS partition")
 	}
 	// Malformed table (truncated header, bad geometry, …): treated as an
 	// error so we never read past a corrupt table.
-	return 0, fmt.Errorf("apfs: gpt: %w", err)
+	return 0, 0, fmt.Errorf("apfs: gpt: %w", err)
 }
 
 // offsetReader wraps a containerReader, adding `offset` to every ReadAt
@@ -93,7 +101,14 @@ func findAPFSPartitionOffset(f *os.File) (int64, error) {
 type offsetReader struct {
 	inner  containerReader
 	offset int64
+	// length is the partition's size in bytes (0 = unknown). It lets the
+	// container bound its writes by the partition, not by the whole file.
+	length int64
 }
+
+// Size reports the partition length, or 0 when unknown (imageSize then
+// treats the size as unknown).
+func (o *offsetReader) Size() int64 { return o.length }
 
 func (o *offsetReader) ReadAt(p []byte, off int64) (int, error) {
 	return o.inner.ReadAt(p, off+o.offset)
@@ -108,6 +123,9 @@ type offsetWriter struct {
 }
 
 func (o *offsetWriter) WriteAt(p []byte, off int64) (int, error) {
+	if off < 0 || (o.length > 0 && (off > o.length || int64(len(p)) > o.length-off)) {
+		return 0, fmt.Errorf("apfs: write at %d (+%d) outside the partition: %w", off, len(p), ErrNoSpace)
+	}
 	return o.innerW.WriteAt(p, off+o.offsetReader.offset)
 }
 

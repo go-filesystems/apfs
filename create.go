@@ -1080,6 +1080,10 @@ func (c *Container) blockLimit() uint64 {
 		return 0
 	}
 	limit := c.sb.blockCount
+	// byte addresses are int64(block*bs): keep block*bs from wrapping.
+	if max := uint64(1<<63-1) / bs; limit > max {
+		limit = max
+	}
 	if n := c.imageSize(); n > 0 {
 		if byImage := uint64(n) / bs; byImage < limit {
 			limit = byImage

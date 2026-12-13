@@ -66,6 +66,12 @@ func (c *Container) AddVolume(label string) (int, error) {
 		return 0, fmt.Errorf("apfs: AddVolume: no free space for new volume metadata")
 	}
 	const newVolMetaBlocks = 6
+	// The free-block search starts from chunk addresses read off the disk:
+	// refuse before anything is marked or written if the six blocks do not
+	// lie inside the container.
+	if !c.blockRangeInContainer(firstBlock, newVolMetaBlocks) {
+		return 0, fmt.Errorf("apfs: AddVolume: metadata blocks at %d outside the container: %w", firstBlock, ErrNoSpace)
+	}
 	if err := c.markBlocksAllocated(firstBlock, newVolMetaBlocks); err != nil {
 		return 0, fmt.Errorf("apfs: AddVolume: mark allocated: %w", err)
 	}

@@ -200,14 +200,19 @@ func OpenContainerRWOptions(path string, opts Options) (*Container, error) {
 }
 
 func openAutoFrom(f *os.File, rd containerReader, wr containerWriter, opts Options) (*Container, error) {
-	off, err := findAPFSPartitionOffset(f)
+	off, plen, err := findAPFSPartitionExtent(f)
 	if err != nil {
 		f.Close()
 		return nil, err
 	}
 	r, w := rd, wr
 	if off != 0 {
-		or := &offsetReader{inner: f, offset: off}
+		if plen <= 0 {
+			if fi, serr := f.Stat(); serr == nil && fi.Size() > off {
+				plen = fi.Size() - off
+			}
+		}
+		or := &offsetReader{inner: f, offset: off, length: plen}
 		r = or
 		if wr != nil {
 			w = &offsetWriter{offsetReader: or, innerW: f}
