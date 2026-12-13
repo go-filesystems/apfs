@@ -312,6 +312,9 @@ func (v *Volume) writeFileInPlaceLocked(inode Inode, data []byte) error {
 		if cursor >= len(data) {
 			break
 		}
+		if err := v.c.checkExtentInContainer(ext.physBlock, ext.length, bs); err != nil {
+			return fmt.Errorf("apfs: WriteFileInPlace: %w", err)
+		}
 		chunk := data[cursor:]
 		if uint64(len(chunk)) > ext.length {
 			chunk = chunk[:ext.length]

@@ -169,6 +169,9 @@ func (v *Volume) OverwriteFile(oid uint64, newData []byte) error {
 
 	existingCap := uint64(0)
 	for _, e := range extents {
+		if err := v.c.checkExtentInContainer(e.physBlock, e.length, bs); err != nil {
+			return fmt.Errorf("apfs: OverwriteFile: %w", err)
+		}
 		existingCap += e.length
 	}
 	newLen := uint64(len(newData))
