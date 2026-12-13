@@ -335,6 +335,7 @@ func (c *Container) Close() error {
 		if cerr := c.closer(); cerr != nil {
 			return cerr
 		}
+		return perr
 	}
 	return perr
 }
@@ -2014,8 +2015,9 @@ func walkDStreamOffset(blob []byte, count int, padded bool) (int, bool) {
 		typ := blob[off]
 		size := int(binary.LittleEndian.Uint16(blob[off+2 : off+4]))
 		off += 4
-		if typ == 0x08 && size >= 8 && dataOff+8 <= len(blob) {
-			return dataOff, true
+		fieldOff := dataOff
+		if typ == 0x08 && size >= 8 && fieldOff+8 <= len(blob) {
+			return fieldOff, true
 		}
 		if padded {
 			dataOff += (size + 7) &^ 7

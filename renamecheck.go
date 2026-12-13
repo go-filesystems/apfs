@@ -8,11 +8,11 @@ import (
 // patchDStreamSizes stores size, alloced_size and total_bytes_written into the
 // J_DSTREAM at val[base+rel:]. The three stores reach +32 inside the dstream;
 // a shortened value must not let them spill over the next bytes of the leaf.
-func patchDStreamSizes(val []byte, base, rel int, size, alloced uint64) error {
-	if rel < 0 || base+rel+32 > len(val) {
+func patchDStreamSizes(val []byte, inodeBaseLen, xfieldRel int, size, alloced uint64) error {
+	if xfieldRel < 0 || inodeBaseLen+xfieldRel+32 > len(val) {
 		return fmt.Errorf("J_DSTREAM xfield truncated")
 	}
-	o := base + rel
+	o := inodeBaseLen + xfieldRel
 	binary.LittleEndian.PutUint64(val[o:o+8], size)
 	binary.LittleEndian.PutUint64(val[o+8:o+16], alloced)
 	binary.LittleEndian.PutUint64(val[o+24:o+32], size)
