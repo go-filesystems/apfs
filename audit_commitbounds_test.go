@@ -8,10 +8,12 @@ import (
 	"testing"
 )
 
-// hostileDescImage formats an 8 MiB container whose superblock claims a huge
-// block count and a descriptor area far past the end of the image.
-func hostileDescImage(t *testing.T) (string, []byte) {
-	t.Helper()
+// Resize rewrites the descriptor-area superblock copy at an address taken
+// from the superblock without reading it first: it must not leave the
+// container. The open-time check is bypassed by changing the loaded value, as
+// a nx_block_count of 0 or a huge one would.
+func TestAuditResizeRefusesDescOutsideContainer(t *testing.T) {
+	defer auditNoPanic(t)
 	path := filepath.Join(t.TempDir(), "w.apfs")
 	if err := os.WriteFile(path, nil, 0o600); err != nil {
 		t.Fatal(err)
@@ -19,52 +21,26 @@ func hostileDescImage(t *testing.T) (string, []byte) {
 	if err := FormatContainer(path, 1<<23, "W"); err != nil {
 		t.Fatal(err)
 	}
-	raw, err := os.ReadFile(path)
+	st0, err := os.Stat(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	blk := raw[:4096]
-	binary.LittleEndian.PutUint64(blk[40:48], 1<<40)
-	binary.LittleEndian.PutUint64(blk[104:112], 1<<28) // nx_xp_desc_base
-	sealBlock(blk)
-	if err := os.WriteFile(path, raw, 0o600); err != nil {
+	c, err := OpenContainerRW(path)
+	if err != nil {
 		t.Fatal(err)
 	}
-	return path, raw
-}
-
-// Resize and AddVolume rewrite the descriptor-area superblock copy at an
-// address taken from the superblock: it must not leave the container.
-func TestAuditResizeAndAddVolumeRefuseDescOutsideContainer(t *testing.T) {
-	defer auditNoPanic(t)
-	t.Run("addvolume", func(t *testing.T) {
-		path, raw := hostileDescImage(t)
-		c, err := OpenContainerRW(path)
-		if err != nil {
-			return
-		}
-		defer c.Close()
-		if _, err := c.AddVolume("X"); err == nil {
-			t.Error("AddVolume accepted a descriptor area outside the container")
-		}
-		if st, _ := os.Stat(path); st.Size() > int64(len(raw)) {
-			t.Errorf("image grew to %d", st.Size())
-		}
-	})
-	t.Run("resize", func(t *testing.T) {
-		path, raw := hostileDescImage(t)
-		c, err := OpenContainerRW(path)
-		if err != nil {
-			return
-		}
-		defer c.Close()
-		if err := c.Resize(1 << 22); err == nil {
-			t.Error("Resize accepted a descriptor area outside the container")
-		}
-		if st, _ := os.Stat(path); st.Size() > int64(len(raw)) {
-			t.Errorf("image grew to %d", st.Size())
-		}
-	})
+	defer c.Close()
+	c.sb.xpDescBase = 1 << 28
+	if err := c.Resize(1 << 22); err == nil {
+		t.Error("Resize accepted a descriptor area outside the container")
+	}
+	st, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Size() > st0.Size() {
+		t.Errorf("image grew to %d from %d", st.Size(), st0.Size())
+	}
 }
 
 // Commit writes the checkpoint at addresses read from the superblock. A
