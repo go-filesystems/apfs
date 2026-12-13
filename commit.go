@@ -135,6 +135,13 @@ func (c *Container) Commit() error {
 	descCheckpointMap := c.sb.xpDescBase + uint64(descIndex)
 	descNXSBCopy := c.sb.xpDescBase + uint64(descIndex) + 1
 	dataBase := c.sb.xpDataBase + uint64(dataIndex)
+	// The areas come from the on-disk superblock: bound what is about to be
+	// written against the container (and the backing store), not only against
+	// the possibly-zero or hostile nx_block_count read at open.
+	if !c.blockRangeInContainer(descCheckpointMap, uint64(commitDescLen)) ||
+		!c.blockRangeInContainer(dataBase, uint64(commitDataLen)) {
+		return fmt.Errorf("apfs: Commit: checkpoint write range outside the container: %w", ErrNoSpace)
+	}
 
 	// Step 3: copy each ephemeral block forward, bumping its xid, and
 	// build the new CPM entry list with the new paddrs.

@@ -248,6 +248,9 @@ func (c *Container) appendFSOIDAndPersist(newOID uint64) error {
 		return fmt.Errorf("fs_oid array full")
 	}
 	descCopyPaddr := c.sb.xpDescBase + uint64(c.sb.xpDescIndex) + uint64(c.sb.xpDescLen) - 1
+	if !c.blockRangeInContainer(descCopyPaddr, 1) {
+		return fmt.Errorf("NX SB copy at block %d outside the container: %w", descCopyPaddr, ErrNoSpace)
+	}
 
 	for _, paddr := range []uint64{0, descCopyPaddr} {
 		block, err := c.readBlock(paddr)
