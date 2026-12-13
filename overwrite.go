@@ -345,14 +345,9 @@ func (v *Volume) updateInodeSizeAndAllocedOnDisk(oid, newSize, newAllocedSize ui
 	if !ok {
 		return fmt.Errorf("apfs: update inode (%d): no J_DSTREAM xfield", oid)
 	}
-	// The three stores below reach +32 inside the dstream; a shortened value
-	// must not let them spill over the next bytes of the leaf.
-	if xfieldRel < 0 || inodeBaseLen+xfieldRel+32 > len(val) {
-		return fmt.Errorf("apfs: update inode (%d): J_DSTREAM xfield truncated", oid)
+	if err := patchDStreamSizes(val, inodeBaseLen, xfieldRel, newSize, newAllocedSize); err != nil {
+		return fmt.Errorf("apfs: update inode (%d): %w", oid, err)
 	}
-	binary.LittleEndian.PutUint64(val[inodeBaseLen+xfieldRel:inodeBaseLen+xfieldRel+8], newSize)
-	binary.LittleEndian.PutUint64(val[inodeBaseLen+xfieldRel+8:inodeBaseLen+xfieldRel+16], newAllocedSize)
-	binary.LittleEndian.PutUint64(val[inodeBaseLen+xfieldRel+24:inodeBaseLen+xfieldRel+32], newSize)
 	touchInodeTimes(val, true /* mod */)
 	sealBlock(leafBytes)
 	if _, err := v.c.w.WriteAt(leafBytes, int64(paddr*v.physicalBlockSize())); err != nil {
