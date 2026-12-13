@@ -50,6 +50,20 @@ func TestAuditBlockLimitNoInt64Wrap(t *testing.T) {
 	}
 }
 
+// A container with no block size has no blocks: blockLimit must say 0, not
+// divide by zero.
+func TestAuditBlockLimitZeroBlockSize(t *testing.T) {
+	defer auditNoPanic(t)
+	c := &Container{sb: &nxSuperblockNative{}}
+	c.sb.blockCount = 1 << 20
+	if got := c.blockLimit(); got != 0 {
+		t.Errorf("blockLimit with blockSize 0 = %d, want 0", got)
+	}
+	if c.blockRangeInContainer(0, 1) {
+		t.Error("a block was accepted in a container with no block size")
+	}
+}
+
 // AddVolume writes six metadata blocks at an address found by the free-block
 // search, which starts from on-disk chunk addresses: it must refuse before
 // marking or writing anything when they do not fit in the container.
