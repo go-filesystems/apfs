@@ -46,6 +46,14 @@ func TestAuditBoundedWriterFence(t *testing.T) {
 	if rec.writes != okWrites {
 		t.Fatalf("%d refused writes reached the backend", rec.writes-okWrites)
 	}
+	// Without a superblock block size the extent bound cannot be computed,
+	// yet a negative offset must still never reach the backend.
+	for _, c0 := range []*Container{{}, {sb: &nxSuperblockNative{}}} {
+		r0 := &recordingWriter{}
+		if _, err := c0.guardWriter(r0).WriteAt([]byte{1}, -1); !errors.Is(err, ErrNoSpace) || r0.writes != 0 {
+			t.Fatalf("negative offset with no block size: err = %v, writes = %d", err, r0.writes)
+		}
+	}
 	if c.guardWriter(nil) != nil {
 		t.Fatal("guardWriter(nil) must stay nil: a read-only container advertises no writes")
 	}
