@@ -2,7 +2,9 @@ package filesystem_apfs
 
 import (
 	"encoding/binary"
+	"errors"
 	"fmt"
+	"os"
 )
 
 // patchDStreamSizes stores size, alloced_size and total_bytes_written into the
@@ -24,16 +26,41 @@ func patchDStreamSizes(val []byte, inodeBaseLen, xfieldRel int, size, alloced ui
 // when the destination parent is the directory itself or lies inside it.
 // The walk is bounded so a corrupt parent cycle cannot loop forever.
 func (v *Volume) refuseMoveIntoSelf(dirID, newParentOID uint64) error {
+	return walkAncestors(dirID, newParentOID, v.renameLookup)
+}
+
+// renameLookup is the FS-tree lookup Rename makes; a test may route it
+// through renameLookupHook to force a read fault at one key.
+func (v *Volume) renameLookup(key []byte) ([]byte, []byte, error) {
+	if v.renameLookupHook != nil {
+		return v.renameLookupHook(key, v.lookupFSTreeFirst)
+	}
+	return v.lookupFSTreeFirst(key)
+}
+
+// walkAncestors is refuseMoveIntoSelf over an explicit FS-tree lookup.
+func walkAncestors(dirID, newParentOID uint64, lookup func(key []byte) ([]byte, []byte, error)) error {
 	cur := newParentOID
 	for i := 0; i < 4096; i++ {
 		if cur == dirID {
 			return fmt.Errorf("apfs: Rename: cannot move directory %d into itself or its own subtree", dirID)
 		}
-		// The root's parent id (1) has no inode: the lookup fails and the
-		// walk ends there.
-		_, val, err := v.lookupFSTreeFirst(encodeInodeKey(cur))
-		if err != nil || len(val) < 8 {
+		// The root's parent id (1) has no inode: the walk ends there.
+		if cur == apfsRootDirParent {
 			return nil
+		}
+		_, val, err := lookup(encodeInodeKey(cur))
+		if errors.Is(err, os.ErrNotExist) {
+			// An orphan chain: no ancestor left to meet dirID on.
+			return nil
+		}
+		if err != nil {
+			// An unreadable ancestor may be dirID itself: refuse rather
+			// than let a directory move under its own subtree.
+			return fmt.Errorf("apfs: Rename: read ancestor %d of %d: %w", cur, newParentOID, err)
+		}
+		if len(val) < 8 {
+			return fmt.Errorf("apfs: Rename: ancestor %d of %d: inode val too short", cur, newParentOID)
 		}
 		cur = binary.LittleEndian.Uint64(val[0:8])
 	}

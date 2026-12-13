@@ -250,6 +250,9 @@ type Volume struct {
 	allocOIDCursor   uint64
 	scannedHighWater bool
 	scannedNextOID   bool
+	// renameLookupHook, when set by a test, stands in for the FS-tree
+	// lookups Rename makes, so a read fault can be forced at each one.
+	renameLookupHook func(key []byte, next func([]byte) ([]byte, []byte, error)) ([]byte, []byte, error)
 }
 
 // Inode is the minimal projection of a J_INODE_VAL record exposed by
@@ -2005,42 +2008,72 @@ func findDStreamSizeOffset(blob []byte) (int, bool) {
 	if 4+headerLen > len(blob) {
 		return 0, false
 	}
-	first, okA := walkDStreamOffset(blob, int(count), false)
-	second, okB := walkDStreamOffset(blob, int(count), true)
+	used := int(binary.LittleEndian.Uint16(blob[2:4]))
+	a := walkDStreamOffset(blob, int(count), false)
+	b := walkDStreamOffset(blob, int(count), true)
+	plausA := a.ok && dstreamPlausible(blob, a.off)
+	plausB := b.ok && dstreamPlausible(blob, b.off)
+	// Both readings plausible at different offsets: an empty file's 0/0
+	// J_DSTREAM reads as 0/0 four bytes off too. xf_used_data, the length
+	// of the data area, is what one layout produces and the other does not.
+	if plausA && plausB && a.off != b.off {
+		if b.matchesUsed(used) && !a.matchesUsed(used) {
+			return b.off, true
+		}
+		return a.off, true
+	}
 	switch {
-	case okA && dstreamPlausible(blob, first):
-		return first, true
-	case okB && dstreamPlausible(blob, second):
-		return second, true
-	case okA:
-		return first, true
+	case plausA:
+		return a.off, true
+	case plausB:
+		return b.off, true
+	case a.ok:
+		return a.off, true
 	}
 	return 0, false
+}
+
+// dstreamLayout is where one xfield layout places the J_DSTREAM data, and
+// where that layout ends the data area: after the last field (raw) and
+// after the last field's padding (padded).
+type dstreamLayout struct {
+	off             int
+	ok              bool
+	dataStart       int
+	endRaw, endPadd int
+}
+
+// matchesUsed reports whether this layout's data area is xf_used_data long.
+func (l dstreamLayout) matchesUsed(used int) bool {
+	return used == l.endRaw-l.dataStart || used == l.endPadd-l.dataStart
 }
 
 // walkDStreamOffset returns where the J_DSTREAM data starts under one
 // layout: padded=false aligns each following field to 8 relative to the
 // J_INODE_VAL start, padded=true pads each field's size up to a multiple
-// of 8 from the start of the data area.
-func walkDStreamOffset(blob []byte, count int, padded bool) (int, bool) {
-	dataStart := 4 + count*4
+// of 8 from the start of the data area. The caller has checked that the
+// count headers lie inside blob.
+func walkDStreamOffset(blob []byte, count int, padded bool) dstreamLayout {
+	l := dstreamLayout{dataStart: 4 + count*4}
 	off := 4
-	dataOff := dataStart
+	dataOff := l.dataStart
+	l.endRaw, l.endPadd = dataOff, dataOff
 	for i := 0; i < count; i++ {
 		typ := blob[off]
 		size := int(binary.LittleEndian.Uint16(blob[off+2 : off+4]))
 		off += 4
-		fieldOff := dataOff
-		if typ == 0x08 && size >= 8 && fieldOff+8 <= len(blob) {
-			return fieldOff, true
+		if !l.ok && typ == 0x08 && size >= 8 && dataOff+8 <= len(blob) {
+			l.off, l.ok = dataOff, true
 		}
+		l.endRaw = dataOff + size
 		if padded {
 			dataOff += (size + 7) &^ 7
 		} else {
 			dataOff = alignToValBoundary(dataOff + size)
 		}
+		l.endPadd = dataOff
 	}
-	return 0, false
+	return l
 }
 
 // dstreamPlausible reports whether the 16 bytes at off hold a sane

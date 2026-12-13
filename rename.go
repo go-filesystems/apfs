@@ -18,7 +18,9 @@ package filesystem_apfs
 
 import (
 	"encoding/binary"
+	"errors"
 	"fmt"
+	"os"
 )
 
 // Rename moves the entry at (oldParentOID, oldName) to
@@ -72,7 +74,7 @@ func (v *Volume) Rename(oldParentOID uint64, oldName string, newParentOID uint64
 
 	// 1. Look up the old drec → file_id + drec_val.
 	oldDrecKey := encodeDrecKey(oldParentOID, oldName)
-	_, oldDrecVal, err := v.lookupFSTreeFirst(oldDrecKey)
+	_, oldDrecVal, err := v.renameLookup(oldDrecKey)
 	if err != nil {
 		return fmt.Errorf("apfs: Rename: lookup source drec %q under %d: %w", oldName, oldParentOID, err)
 	}
@@ -81,12 +83,20 @@ func (v *Volume) Rename(oldParentOID uint64, oldName string, newParentOID uint64
 	}
 	fileID := binary.LittleEndian.Uint64(oldDrecVal[0:8])
 
-	// 1b. A directory must not move into its own subtree (POSIX EINVAL):
-	//     the subtree would detach from the root and become unreachable.
-	srcIsDir := false
-	if _, srcInodeVal, serr := v.lookupFSTreeFirst(encodeInodeKey(fileID)); serr == nil && len(srcInodeVal) >= 82 {
-		srcIsDir = binary.LittleEndian.Uint16(srcInodeVal[80:82])&0xF000 == 0x4000
+	// 1b. Read and validate the source inode BEFORE anything is changed: a
+	//     refusal found after the destination was deleted would lose it.
+	inodeKey := encodeInodeKey(fileID)
+	_, inodeVal, err := v.renameLookup(inodeKey)
+	if err != nil {
+		return fmt.Errorf("apfs: Rename: lookup inode %d: %w", fileID, err)
 	}
+	if err := checkRenameInode(fileID, inodeVal); err != nil {
+		return err
+	}
+	srcIsDir := binary.LittleEndian.Uint16(inodeVal[80:82])&0xF000 == 0x4000
+
+	// 1c. A directory must not move into its own subtree (POSIX EINVAL):
+	//     the subtree would detach from the root and become unreachable.
 	if srcIsDir {
 		if err := v.refuseMoveIntoSelf(fileID, newParentOID); err != nil {
 			return err
@@ -99,7 +109,7 @@ func (v *Volume) Rename(oldParentOID uint64, oldName string, newParentOID uint64
 	//    has no atomic-replace primitive. Directory destinations and
 	//    multi-link destinations are rejected.
 	newDrecKey := encodeDrecKey(newParentOID, newName)
-	if _, existingDrecVal, lookErr := v.lookupFSTreeFirst(newDrecKey); lookErr == nil {
+	if _, existingDrecVal, lookErr := v.renameLookup(newDrecKey); lookErr == nil {
 		if len(existingDrecVal) < 8 {
 			return fmt.Errorf("apfs: Rename: destination drec val too short")
 		}
@@ -109,7 +119,7 @@ func (v *Volume) Rename(oldParentOID uint64, oldName string, newParentOID uint64
 			// nlink==1 but defend against it). Nothing to do.
 			return nil
 		}
-		_, destInodeVal, ierr := v.lookupFSTreeFirst(encodeInodeKey(destFileID))
+		_, destInodeVal, ierr := v.renameLookup(encodeInodeKey(destFileID))
 		if ierr != nil {
 			return fmt.Errorf("apfs: Rename: lookup dest inode %d: %w", destFileID, ierr)
 		}
@@ -133,20 +143,18 @@ func (v *Volume) Rename(oldParentOID uint64, oldName string, newParentOID uint64
 		// DeleteFile may have reloaded v.rootNode and v.rootInfo, so
 		// the rest of this function picks up the post-delete state
 		// (rootPaddr is stable since the OMAP doesn't move on a
-		// single-leaf rewrite).
-	}
-
-	// 3. Read the inode and check nlink.
-	inodeKey := encodeInodeKey(fileID)
-	_, inodeVal, err := v.lookupFSTreeFirst(inodeKey)
-	if err != nil {
-		return fmt.Errorf("apfs: Rename: lookup inode %d: %w", fileID, err)
-	}
-	if len(inodeVal) < 60 {
-		return fmt.Errorf("apfs: Rename: inode val too short")
-	}
-	if err := checkRenameInode(fileID, inodeVal); err != nil {
-		return err
+		// single-leaf rewrite). The source inode was read from the
+		// pre-delete tree: read it again from the post-delete one.
+		if _, inodeVal, err = v.renameLookup(inodeKey); err != nil {
+			return fmt.Errorf("apfs: Rename: lookup inode %d after removing %q: %w", fileID, newName, err)
+		}
+		if err := checkRenameInode(fileID, inodeVal); err != nil {
+			return err
+		}
+	} else if !errors.Is(lookErr, os.ErrNotExist) {
+		// An unreadable destination is not an absent one: inserting a
+		// second drec under the same name would corrupt the directory.
+		return fmt.Errorf("apfs: Rename: lookup destination %q under %d: %w", newName, newParentOID, lookErr)
 	}
 
 	// 4. Build the updated records:
