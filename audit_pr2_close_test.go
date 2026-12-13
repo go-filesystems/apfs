@@ -148,6 +148,29 @@ func TestPersistNextOID(t *testing.T) {
 			t.Errorf("err=%v writes=%d", err, m.writes)
 		}
 	})
+	t.Run("read-only container, missing superblock, zero cursor", func(t *testing.T) {
+		c, m := newPersistFixture(10, 50)
+		c.w = nil
+		noPanic(t, "read-only", func() {
+			if err := c.Close(); err != nil || m.writes != 0 {
+				t.Errorf("read-only: err=%v writes=%d", err, m.writes)
+			}
+		})
+		c2, _ := newPersistFixture(10, 50)
+		c2.sb = nil
+		noPanic(t, "nil sb", func() {
+			if err := c2.Close(); err != nil {
+				t.Errorf("nil sb: %v", err)
+			}
+		})
+		c3, m3 := newPersistFixture(10, 0)
+		m3.failRead = true
+		noPanic(t, "zero cursor", func() {
+			if err := c3.Close(); err != nil {
+				t.Errorf("zero cursor read a block: %v", err)
+			}
+		})
+	})
 	t.Run("no-op with zero block size", func(t *testing.T) {
 		c, m := newPersistFixture(10, 50)
 		c.sb.blockSize = 0

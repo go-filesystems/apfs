@@ -29,9 +29,8 @@ func (v *Volume) refuseMoveIntoSelf(dirID, newParentOID uint64) error {
 		if cur == dirID {
 			return fmt.Errorf("apfs: Rename: cannot move directory %d into itself or its own subtree", dirID)
 		}
-		if cur <= apfsRootDirInoNum {
-			return nil
-		}
+		// The root's parent id (1) has no inode: the lookup fails and the
+		// walk ends there.
 		_, val, err := v.lookupFSTreeFirst(encodeInodeKey(cur))
 		if err != nil || len(val) < 8 {
 			return nil
