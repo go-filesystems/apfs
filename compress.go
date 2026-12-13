@@ -197,6 +197,13 @@ func decompressDecmpfs(xattrPayload, rsrcFork []byte) ([]byte, error) {
 	if _, err := checkDecmpfsSize(h.uncompressedSize); err != nil {
 		return nil, err
 	}
+	// uncompressed_size is the file's size: zero means an empty file, and
+	// nothing is decoded. The decoders read zero as "no size to truncate
+	// to", which let a header declaring 0 inflate a stream up to the 1 GiB
+	// ceiling.
+	if h.uncompressedSize == 0 && knownDecmpfsType(h.compressionType) {
+		return []byte{}, nil
+	}
 	body := xattrPayload[16:]
 	switch h.compressionType {
 	case decmpfsTypeUncompressedInline:
@@ -239,6 +246,17 @@ func decompressDecmpfs(xattrPayload, rsrcFork []byte) ([]byte, error) {
 	default:
 		return nil, fmt.Errorf("apfs: decmpfs: unknown compression type %d", h.compressionType)
 	}
+}
+
+// knownDecmpfsType reports whether decompressDecmpfs has a decoder for t.
+func knownDecmpfsType(t uint32) bool {
+	switch t {
+	case decmpfsTypeUncompressedInline, decmpfsTypeZlibInline, decmpfsTypeLZVNInline,
+		decmpfsTypeLZFSEInline, decmpfsTypeZlibResource, decmpfsTypeRawResource,
+		decmpfsTypeLZVNResource, decmpfsTypeLZFSEResource:
+		return true
+	}
+	return false
 }
 
 // decmpfsZlibInline decodes the body of a type-3 (zlib inline) decmpfs xattr.

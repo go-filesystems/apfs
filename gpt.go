@@ -79,7 +79,18 @@ func findAPFSPartitionExtent(f *os.File) (int64, int64, error) {
 	}
 	part, err := gpt.ByType(f, deviceSize, gpt.AppleAPFSGUID)
 	if err == nil {
-		return part.StartOffset, part.Length, nil
+		length := part.Length
+		if length <= 0 {
+			// gpt reports 0 for an entry whose end LBA precedes its start
+			// LBA. 0 means "unknown" to offsetWriter, which would leave the
+			// writer unfenced over the whole image (other partitions and the
+			// backup table included): fence it at the end of the device.
+			length = deviceSize - part.StartOffset
+		}
+		if length <= 0 {
+			return 0, 0, fmt.Errorf("apfs: gpt: Apple_APFS partition at %d is empty", part.StartOffset)
+		}
+		return part.StartOffset, length, nil
 	}
 	if errors.Is(err, gpt.ErrNoTable) {
 		// Not partitioned at all: naked APFS image at offset 0.
