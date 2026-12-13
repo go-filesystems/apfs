@@ -330,8 +330,59 @@ func openContainerFrom(r containerReader, closer func() error) (*Container, erro
 func (c *Container) Close() error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	perr := c.persistNextOIDLocked()
 	if c.closer != nil {
-		return c.closer()
+		if cerr := c.closer(); cerr != nil {
+			return cerr
+		}
+		return perr
+	}
+	return perr
+}
+
+// persistNextOIDLocked writes the in-memory virtual-oid cursor back into
+// nx_next_oid of block 0 and of its descriptor-area copy, so that a
+// reopened image never hands out an oid it already used (issue #51: a
+// reused oid replaced a live OMAP entry and made two tree nodes alias).
+// It is a no-op for a read-only container or when the cursor never moved.
+// The caller holds c.mu.
+func (c *Container) persistNextOIDLocked() error {
+	if c.w == nil || c.sb == nil || c.allocOIDCursor == 0 {
+		return nil
+	}
+	bs := uint64(c.sb.blockSize)
+	if bs == 0 {
+		return nil
+	}
+	targets := []uint64{0}
+	// The descriptor area is a ring: the copy sits at (index+len-1) modulo
+	// its size. A tree-described (non-contiguous) area is not a raw address
+	// and is never written here.
+	if n := c.sb.xpDescBlocks; n != 0 && n&0x80000000 == 0 && c.sb.xpDescLen != 0 {
+		slot := (uint64(c.sb.xpDescIndex) + uint64(c.sb.xpDescLen) - 1) % uint64(n)
+		if cp := c.sb.xpDescBase + slot; c.blockRangeInContainer(cp, 1) {
+			targets = append(targets, cp)
+		}
+	}
+	for i, paddr := range targets {
+		block, err := c.readBlock(paddr)
+		if err != nil {
+			return fmt.Errorf("apfs: persist nx_next_oid: read block %d: %w", paddr, err)
+		}
+		if len(block) < 96 || binary.LittleEndian.Uint64(block[88:96]) >= c.allocOIDCursor {
+			continue
+		}
+		// Only an NX superblock is patched; the copy must also be the one of
+		// the checkpoint this container has open.
+		nsb, nerr := readNXSuperblock(block)
+		if nerr != nil || (i > 0 && nsb.xid != c.sb.xid) {
+			continue
+		}
+		binary.LittleEndian.PutUint64(block[88:96], c.allocOIDCursor)
+		sealBlock(block)
+		if _, err := c.w.WriteAt(block, int64(paddr*bs)); err != nil {
+			return fmt.Errorf("apfs: persist nx_next_oid: write block %d: %w", paddr, err)
+		}
 	}
 	return nil
 }
@@ -1937,6 +1988,13 @@ func scanDStreamSize(blob []byte) uint64 {
 // land in the upper half of our 64-bit read.
 const apfsInodeXFieldsAlignBias = 4
 
+// Two layouts exist in the wild for the data that follows the xfield_t
+// array: each field's data aligned to 8 relative to the J_INODE_VAL start
+// (what the compat corpus showed), or each field padded to a multiple of 8
+// from the start of the data area (the reference's wording). They agree
+// when the count is even and differ when it is odd (#55). Both are tried;
+// the first whose J_DSTREAM is plausible (size <= alloced_size) wins, and
+// when neither is, the val-aligned candidate is returned as before.
 func findDStreamSizeOffset(blob []byte) (int, bool) {
 	if len(blob) < 4 {
 		return 0, false
@@ -1947,11 +2005,28 @@ func findDStreamSizeOffset(blob []byte) (int, bool) {
 	if 4+headerLen > len(blob) {
 		return 0, false
 	}
-	// First field starts immediately after xfield_t array; no extra align.
-	dataStart := 4 + headerLen
+	first, okA := walkDStreamOffset(blob, int(count), false)
+	second, okB := walkDStreamOffset(blob, int(count), true)
+	switch {
+	case okA && dstreamPlausible(blob, first):
+		return first, true
+	case okB && dstreamPlausible(blob, second):
+		return second, true
+	case okA:
+		return first, true
+	}
+	return 0, false
+}
+
+// walkDStreamOffset returns where the J_DSTREAM data starts under one
+// layout: padded=false aligns each following field to 8 relative to the
+// J_INODE_VAL start, padded=true pads each field's size up to a multiple
+// of 8 from the start of the data area.
+func walkDStreamOffset(blob []byte, count int, padded bool) (int, bool) {
+	dataStart := 4 + count*4
 	off := 4
 	dataOff := dataStart
-	for i := 0; i < int(count); i++ {
+	for i := 0; i < count; i++ {
 		typ := blob[off]
 		size := int(binary.LittleEndian.Uint16(blob[off+2 : off+4]))
 		off += 4
@@ -1959,10 +2034,37 @@ func findDStreamSizeOffset(blob []byte) (int, bool) {
 		if typ == 0x08 && size >= 8 && fieldOff+8 <= len(blob) {
 			return fieldOff, true
 		}
-		// Subsequent fields are 8-byte aligned relative to val start.
-		dataOff = alignToValBoundary(dataOff + size)
+		if padded {
+			dataOff += (size + 7) &^ 7
+		} else {
+			dataOff = alignToValBoundary(dataOff + size)
+		}
 	}
 	return 0, false
+}
+
+// dstreamPlausible reports whether the 16 bytes at off hold a sane
+// {size, alloced_size} pair: size <= alloced_size, and neither value has
+// zero low 32 bits while being non-zero. The second rule catches a read
+// that is shifted by 4 bytes (the two layouts differ by exactly that): it
+// returns each value << 32. A genuine 4 GiB-multiple size is rejected too,
+// and then the other layout, or finally the val-aligned one, answers.
+func dstreamPlausible(blob []byte, off int) bool {
+	if off < 0 || off+16 > len(blob) {
+		return false
+	}
+	size := binary.LittleEndian.Uint64(blob[off : off+8])
+	alloced := binary.LittleEndian.Uint64(blob[off+8 : off+16])
+	if size > alloced {
+		return false
+	}
+	if size != 0 && size&0xFFFFFFFF == 0 {
+		return false
+	}
+	if alloced != 0 && alloced&0xFFFFFFFF == 0 {
+		return false
+	}
+	return true
 }
 
 // alignToValBoundary rounds a blob-relative offset up so that

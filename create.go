@@ -48,6 +48,12 @@ import (
 // (or be 1, the synthetic root). The container must be opened with
 // write capability (OpenContainerRW).
 func (v *Volume) CreateFile(parentOID uint64, name string, data []byte) (uint64, error) {
+	return v.CreateFileMode(parentOID, name, data, 0o644)
+}
+
+// CreateFileMode is CreateFile with explicit permission bits (the low 12
+// bits of perm; the file-type bits are always S_IFREG).
+func (v *Volume) CreateFileMode(parentOID uint64, name string, data []byte, perm uint16) (uint64, error) {
 	v.c.mu.Lock()
 	defer v.c.mu.Unlock()
 	if v.c.w == nil {
@@ -137,7 +143,7 @@ func (v *Volume) CreateFile(parentOID uint64, name string, data []byte) (uint64,
 	// block-aligned extent length. A J_DSTREAM_ID record is required for
 	// every file with extents — fsck_apfs warns "dstream … does not
 	// have an associated dstream id object" otherwise.
-	inodeVal := encodeInodeValue(newOID, parentOID, uint64(len(data)), extLen, 0o100644)
+	inodeVal := encodeInodeValue(newOID, parentOID, uint64(len(data)), extLen, 0o100000|perm&0o7777)
 	extKey := encodeFileExtentKey(newOID, 0)
 	extVal := encodeFileExtentValue(extLen, firstBlock)
 	drKey := encodeDrecKey(parentOID, name)
