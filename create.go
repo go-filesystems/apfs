@@ -1310,6 +1310,14 @@ func (l *chunkZeroLocation) contains(block, count uint64) bool {
 	return end >= rel && end <= l.chunkBlocks
 }
 
+// spacemanAddrOffsetOK reports whether sm_cib_addr_offset leaves room for one
+// 8-byte address in a block of n bytes. The sum is taken in uint64: through
+// int it wraps negative on a 32-bit build (0xFFFFFFFC + 8) and the slice
+// that follows panics.
+func spacemanAddrOffsetOK(off uint32, n int) bool {
+	return off != 0 && uint64(off)+8 <= uint64(n)
+}
+
 // locateChunkZero resolves the spaceman → CIB[0] → chunk_info[0] →
 // bitmap chain and returns the bytes + paddrs of each block. Returns
 // (nil, nil) when the chain isn't fully resolvable (e.g. no spaceman,
@@ -1346,7 +1354,7 @@ func (c *Container) locateChunkZero() (*chunkZeroLocation, error) {
 		return nil, nil
 	}
 	addrOffset := binary.LittleEndian.Uint32(smBlock[0x50:0x54])
-	if addrOffset == 0 || int(addrOffset)+8 > len(smBlock) {
+	if !spacemanAddrOffsetOK(addrOffset, len(smBlock)) {
 		return nil, nil
 	}
 	cibPaddr := binary.LittleEndian.Uint64(smBlock[addrOffset : addrOffset+8])
