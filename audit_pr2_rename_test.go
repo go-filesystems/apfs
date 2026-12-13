@@ -22,20 +22,26 @@ func TestRenameDirectoryRefusals(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, dst := range []string{"/a/x", "/a/b/x", "/a/b/c/x"} {
-		if err := fs.Rename("/a", dst); err == nil {
-			t.Fatalf("Rename(/a, %s) into own subtree succeeded", dst)
-		}
+		noPanic(t, "rename "+dst, func() {
+			if err := fs.Rename("/a", dst); err == nil {
+				t.Errorf("Rename(/a, %s) into own subtree succeeded", dst)
+			}
+		})
 	}
 	if _, err := fs.Stat("/a/b/c"); err != nil {
 		t.Fatalf("subtree lost after refused renames: %v", err)
 	}
-	if err := fs.Rename("/a", "/file"); err == nil {
-		t.Fatal("directory replaced a regular file")
-	}
+	noPanic(t, "dir over file", func() {
+		if err := fs.Rename("/a", "/file"); err == nil {
+			t.Error("directory replaced a regular file")
+		}
+	})
 	if _, err := fs.Stat("/file"); err != nil {
 		t.Fatalf("file lost after refused rename: %v", err)
 	}
-	if err := fs.Rename("/a/b", "/b2"); err != nil {
-		t.Fatalf("legitimate move out of a parent refused: %v", err)
-	}
+	noPanic(t, "legitimate move", func() {
+		if err := fs.Rename("/a/b", "/b2"); err != nil {
+			t.Errorf("legitimate move out of a parent refused: %v", err)
+		}
+	})
 }
