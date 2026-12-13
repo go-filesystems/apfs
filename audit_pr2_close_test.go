@@ -39,12 +39,17 @@ func newPersistFixture(onDisk, cursor uint64) (*Container, *memBackend) {
 	for _, bn := range []int{0, 2} {
 		b := m.data[bn*4096 : (bn+1)*4096]
 		binary.LittleEndian.PutUint64(b[88:96], onDisk)
+		binary.LittleEndian.PutUint16(b[24:26], objTypeNXSuperblock)
+		copy(b[32:36], nxMagicASCII)
+		binary.LittleEndian.PutUint32(b[36:40], 4096)
 		sealBlock(b)
 	}
 	c := &Container{r: m, w: m}
 	c.sb = &nxSuperblockNative{}
 	c.sb.blockSize = 4096
+	c.sb.blockCount = 4
 	c.sb.xpDescBase = 1
+	c.sb.xpDescBlocks = 3
 	c.sb.xpDescIndex = 0
 	c.sb.xpDescLen = 2
 	c.allocOIDCursor = cursor
@@ -71,6 +76,61 @@ func TestPersistNextOID(t *testing.T) {
 		}
 		if m.writes != 2 {
 			t.Errorf("writes=%d want 2", m.writes)
+		}
+	})
+	t.Run("wrapped ring: copy slot taken modulo the area size", func(t *testing.T) {
+		// desc area = blocks 1..3 (3 blocks), index 2 len 2: the copy is
+		// slot (2+2-1)%3 = 0, i.e. block 1, not block 4 (outside the area).
+		c, m := newPersistFixture(10, 50)
+		for _, bn := range []int{1} {
+			b := m.data[bn*4096 : (bn+1)*4096]
+			binary.LittleEndian.PutUint64(b[88:96], 10)
+			binary.LittleEndian.PutUint16(b[24:26], objTypeNXSuperblock)
+			copy(b[32:36], nxMagicASCII)
+			binary.LittleEndian.PutUint32(b[36:40], 4096)
+			sealBlock(b)
+		}
+		c.sb.xpDescIndex = 2
+		if err := c.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if got := nextOIDAt(m, 1); got != 50 {
+			t.Errorf("wrapped copy block 1 nx_next_oid=%d want 50", got)
+		}
+		if got := nextOIDAt(m, 2); got != 10 {
+			t.Errorf("block 2 (not the copy) was written: %d", got)
+		}
+	})
+	t.Run("tree-described area is never written", func(t *testing.T) {
+		c, m := newPersistFixture(10, 50)
+		c.sb.xpDescBlocks = 0x80000003
+		if err := c.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if m.writes != 1 || nextOIDAt(m, 2) != 10 {
+			t.Errorf("writes=%d block2=%d, want only block 0 written", m.writes, nextOIDAt(m, 2))
+		}
+	})
+	t.Run("a copy that is not an NX superblock is left alone", func(t *testing.T) {
+		c, m := newPersistFixture(10, 50)
+		b := m.data[2*4096 : 3*4096]
+		copy(b[32:36], "XXXX")
+		sealBlock(b)
+		if err := c.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if nextOIDAt(m, 2) != 10 {
+			t.Errorf("non-NXSB block patched: %d", nextOIDAt(m, 2))
+		}
+	})
+	t.Run("a copy of another checkpoint xid is left alone", func(t *testing.T) {
+		c, m := newPersistFixture(10, 50)
+		c.sb.xid = 99
+		if err := c.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if nextOIDAt(m, 2) != 10 {
+			t.Errorf("foreign-xid copy patched: %d", nextOIDAt(m, 2))
 		}
 	})
 	t.Run("skips a block already at or past the cursor", func(t *testing.T) {

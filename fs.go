@@ -354,13 +354,28 @@ func (c *Container) persistNextOIDLocked() error {
 	if bs == 0 {
 		return nil
 	}
-	descCopy := c.sb.xpDescBase + uint64(c.sb.xpDescIndex) + uint64(c.sb.xpDescLen) - 1
-	for _, paddr := range []uint64{0, descCopy} {
+	targets := []uint64{0}
+	// The descriptor area is a ring: the copy sits at (index+len-1) modulo
+	// its size. A tree-described (non-contiguous) area is not a raw address
+	// and is never written here.
+	if n := c.sb.xpDescBlocks; n != 0 && n&0x80000000 == 0 && c.sb.xpDescLen != 0 {
+		slot := (uint64(c.sb.xpDescIndex) + uint64(c.sb.xpDescLen) - 1) % uint64(n)
+		if cp := c.sb.xpDescBase + slot; c.blockRangeInContainer(cp, 1) {
+			targets = append(targets, cp)
+		}
+	}
+	for i, paddr := range targets {
 		block, err := c.readBlock(paddr)
 		if err != nil {
 			return fmt.Errorf("apfs: persist nx_next_oid: read block %d: %w", paddr, err)
 		}
 		if len(block) < 96 || binary.LittleEndian.Uint64(block[88:96]) >= c.allocOIDCursor {
+			continue
+		}
+		// Only an NX superblock is patched; the copy must also be the one of
+		// the checkpoint this container has open.
+		nsb, nerr := readNXSuperblock(block)
+		if nerr != nil || (i > 0 && nsb.xid != c.sb.xid) {
 			continue
 		}
 		binary.LittleEndian.PutUint64(block[88:96], c.allocOIDCursor)

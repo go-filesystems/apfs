@@ -81,6 +81,18 @@ func (v *Volume) Rename(oldParentOID uint64, oldName string, newParentOID uint64
 	}
 	fileID := binary.LittleEndian.Uint64(oldDrecVal[0:8])
 
+	// 1b. A directory must not move into its own subtree (POSIX EINVAL):
+	//     the subtree would detach from the root and become unreachable.
+	srcIsDir := false
+	if _, srcInodeVal, serr := v.lookupFSTreeFirst(encodeInodeKey(fileID)); serr == nil && len(srcInodeVal) >= 82 {
+		srcIsDir = binary.LittleEndian.Uint16(srcInodeVal[80:82])&0xF000 == 0x4000
+	}
+	if srcIsDir {
+		if err := v.refuseMoveIntoSelf(fileID, newParentOID); err != nil {
+			return err
+		}
+	}
+
 	// 2. Handle the case where the destination already exists. POSIX
 	//    rename overwrites a regular-file destination atomically; we
 	//    do this in two steps (delete then insert) since the writer
@@ -107,6 +119,9 @@ func (v *Volume) Rename(oldParentOID uint64, oldName string, newParentOID uint64
 		destMode := binary.LittleEndian.Uint16(destInodeVal[80:82])
 		if destMode&0xF000 != 0x8000 {
 			return fmt.Errorf("apfs: Rename: destination %q is not a regular file (mode=0o%o)", newName, destMode)
+		}
+		if srcIsDir {
+			return fmt.Errorf("apfs: Rename: cannot replace file %q with a directory (ENOTDIR)", newName)
 		}
 		destNlink := binary.LittleEndian.Uint32(destInodeVal[56:60])
 		if destNlink != 1 {

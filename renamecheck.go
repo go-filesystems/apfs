@@ -19,6 +19,28 @@ func patchDStreamSizes(val []byte, inodeBaseLen, xfieldRel int, size, alloced ui
 	return nil
 }
 
+// refuseMoveIntoSelf walks the parent_id chain from newParentOID up to the
+// root and refuses when it meets dirID (the directory being renamed), i.e.
+// when the destination parent is the directory itself or lies inside it.
+// The walk is bounded so a corrupt parent cycle cannot loop forever.
+func (v *Volume) refuseMoveIntoSelf(dirID, newParentOID uint64) error {
+	cur := newParentOID
+	for i := 0; i < 4096; i++ {
+		if cur == dirID {
+			return fmt.Errorf("apfs: Rename: cannot move directory %d into itself or its own subtree", dirID)
+		}
+		if cur <= apfsRootDirInoNum {
+			return nil
+		}
+		_, val, err := v.lookupFSTreeFirst(encodeInodeKey(cur))
+		if err != nil || len(val) < 8 {
+			return nil
+		}
+		cur = binary.LittleEndian.Uint64(val[0:8])
+	}
+	return fmt.Errorf("apfs: Rename: parent chain of %d too deep or cyclic", newParentOID)
+}
+
 // checkRenameInode validates the source inode of a Rename. The 32-bit field
 // at offset 56 is a union: nlink for a non-directory, nchildren for a
 // directory; only the former is a link count, so only non-directories are
