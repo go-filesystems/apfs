@@ -5,8 +5,21 @@ import (
 	"encoding/binary"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
+
+// noPanic runs f and turns a panic into an ordinary assertion failure, so a
+// deleted bounds guard is reported as a failed assertion, not a crash.
+func noPanic(t *testing.T, name string, f func()) {
+	t.Helper()
+	defer func() {
+		if p := recover(); p != nil {
+			t.Errorf("%s: panicked (guard missing?): %v", name, p)
+		}
+	}()
+	f()
+}
 
 // An empty write on a file with no extents must not allocate one.
 func TestOverwriteEmptyOnExtentlessFileAllocatesNothing(t *testing.T) {
@@ -53,6 +66,69 @@ func TestOverwriteEmptyOnExtentlessFileAllocatesNothing(t *testing.T) {
 	}
 }
 
+// A file whose inode value ends inside its J_DSTREAM (past size+alloced,
+// before total_bytes_written) must make the size update refuse and leave the
+// leaf untouched.
+func TestUpdateInodeSizeRefusesTruncatedDStream(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "t.apfs")
+	if err := os.WriteFile(path, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := FormatContainer(path, 1<<23, "TruncDS"); err != nil {
+		t.Fatalf("FormatContainer: %v", err)
+	}
+	c, err := OpenContainerRW(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	v, err := c.OpenVolume(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oid, err := v.CreateFile(2, "f", []byte("hello"))
+	if err != nil {
+		t.Fatalf("CreateFile: %v", err)
+	}
+	paddr, leaf, idx, err := v.findFSTreeLeafForKey(encodeInodeKey(oid))
+	if err != nil {
+		t.Fatal(err)
+	}
+	node, err := readBTreeNode(leaf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := newNodeReader(node, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, vs, ve, err := nodeValueRange(r, idx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rel, ok := findDStreamSizeOffset(leaf[vs+92 : ve])
+	if !ok {
+		t.Fatal("no dstream in fixture")
+	}
+	// Shorten the value in the table of contents: v_len is the 4th u16 of the
+	// 8-byte variable-size entry at 56 + table_space.off + idx*8.
+	tocOff := 56 + int(binary.LittleEndian.Uint16(leaf[40:42])) + idx*8
+	binary.LittleEndian.PutUint16(leaf[tocOff+6:tocOff+8], uint16(92+rel+24))
+	sealBlock(leaf)
+	if _, err := c.w.WriteAt(leaf, int64(paddr*v.physicalBlockSize())); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if p := recover(); p != nil {
+			t.Fatalf("update on a truncated J_DSTREAM panicked instead of refusing: %v", p)
+		}
+	}()
+	err = v.updateInodeSizeAndAllocedOnDisk(oid, 7, 4096)
+	if err == nil || !strings.Contains(err.Error(), "truncated") {
+		t.Fatalf("update on a truncated J_DSTREAM: err=%v, want a 'truncated' refusal", err)
+	}
+}
+
 // The J_DSTREAM patch must refuse a value too short to hold the three stores
 // and must write size, alloced and total_bytes_written when it fits.
 func TestPatchDStreamBounds(t *testing.T) {
@@ -68,7 +144,8 @@ func TestPatchDStreamBounds(t *testing.T) {
 		{"negative rel", base + 64, -1, true},
 	} {
 		val := make([]byte, c.valLen)
-		err := patchDStreamSizes(val, base, c.rel, 11, 22)
+		var err error
+		noPanic(t, c.name, func() { err = patchDStreamSizes(val, base, c.rel, 11, 22) })
 		if (err != nil) != c.wantErr {
 			t.Errorf("%s: err=%v wantErr=%v", c.name, err, c.wantErr)
 			continue
@@ -108,7 +185,8 @@ func TestCheckRenameInode(t *testing.T) {
 		{"dir with 0 children", mk(82, 0o040755, 0), false},
 	}
 	for _, c := range cases {
-		err := checkRenameInode(7, c.val)
+		var err error
+		noPanic(t, c.name, func() { err = checkRenameInode(7, c.val) })
 		if (err != nil) != c.wantErr {
 			t.Errorf("%s: err=%v wantErr=%v", c.name, err, c.wantErr)
 		}
@@ -141,7 +219,9 @@ func TestDStreamPlausible(t *testing.T) {
 		{"alloced low32 zero", mk(0, 100, 7<<32), 0, false},
 	}
 	for _, c := range cases {
-		if got := dstreamPlausible(c.blob, c.off); got != c.want {
+		got := !c.want
+		noPanic(t, c.name, func() { got = dstreamPlausible(c.blob, c.off) })
+		if got != c.want {
 			t.Errorf("%s: got %v want %v", c.name, got, c.want)
 		}
 	}
