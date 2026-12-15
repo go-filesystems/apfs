@@ -12,6 +12,7 @@ package filesystem_apfs
 // a few thousand entries.
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -139,8 +140,11 @@ func (d *driver) resolvePath(path string) (uint64, Inode, error) {
 			continue
 		}
 		drecKey := encodeDrecKey(parentOID, name)
-		_, drecVal, err := d.v.lookupFSTreeFirst(drecKey)
+		drecVal, found, err := d.v.lookupExisting(drecKey)
 		if err != nil {
+			return 0, Inode{}, fmt.Errorf("apfs: driver: lookup %q: %w", name, err)
+		}
+		if !found {
 			return 0, Inode{}, os.ErrNotExist
 		}
 		if len(drecVal) < 8 {
@@ -331,6 +335,9 @@ func (d *driver) WriteFile(path string, data []byte, perm os.FileMode) error {
 	}
 	parentOID, _, err := d.resolvePath(parent)
 	if err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("apfs: WriteFile: parent %q: %w", parent, err)
+		}
 		// Auto-create parent directories so the API matches the
 		// previous test-driver conventiod.
 		if mkErr := d.mkdirLocked(parent, 0o755); mkErr != nil {
@@ -343,7 +350,11 @@ func (d *driver) WriteFile(path string, data []byte, perm os.FileMode) error {
 	}
 	// If the file already exists, overwrite; otherwise create.
 	drecKey := encodeDrecKey(parentOID, name)
-	if _, drecVal, lookErr := d.v.lookupFSTreeFirst(drecKey); lookErr == nil && len(drecVal) >= 8 {
+	drecVal, found, lookErr := d.v.lookupExisting(drecKey)
+	if lookErr != nil {
+		return fmt.Errorf("apfs: WriteFile: lookup %q: %w", path, lookErr)
+	}
+	if found && len(drecVal) >= 8 {
 		fileOID := uint64(drecVal[0]) | uint64(drecVal[1])<<8 | uint64(drecVal[2])<<16 | uint64(drecVal[3])<<24 |
 			uint64(drecVal[4])<<32 | uint64(drecVal[5])<<40 | uint64(drecVal[6])<<48 | uint64(drecVal[7])<<56
 		// Reject overwriting a directory.
@@ -404,7 +415,9 @@ func (d *driver) Symlink(target, linkPath string) error {
 	if err != nil {
 		return fmt.Errorf("apfs: Symlink: parent %q: %w", parent, err)
 	}
-	if _, _, e := d.v.lookupFSTreeFirst(encodeDrecKey(parentOID, name)); e == nil {
+	if _, found, e := d.v.lookupExisting(encodeDrecKey(parentOID, name)); e != nil {
+		return fmt.Errorf("apfs: Symlink: lookup %q: %w", linkPath, e)
+	} else if found {
 		return fmt.Errorf("apfs: Symlink: %q already exists", linkPath)
 	}
 	_, err = d.v.CreateSymlink(parentOID, name, target)
@@ -438,7 +451,9 @@ func (d *driver) Link(oldPath, newPath string) error {
 	if err != nil {
 		return fmt.Errorf("apfs: Link: parent %q: %w", parent, err)
 	}
-	if _, _, e := d.v.lookupFSTreeFirst(encodeDrecKey(parentOID, name)); e == nil {
+	if _, found, e := d.v.lookupExisting(encodeDrecKey(parentOID, name)); e != nil {
+		return fmt.Errorf("apfs: Link: lookup %q: %w", newPath, e)
+	} else if found {
 		return fmt.Errorf("apfs: Link: %q already exists", newPath)
 	}
 	return d.v.CreateHardlink(srcOID, parentOID, name)
@@ -543,7 +558,11 @@ func (d *driver) mkdirLocked(path string, perm os.FileMode) error {
 			continue
 		}
 		drecKey := encodeDrecKey(parentOID, name)
-		if _, drecVal, lookErr := d.v.lookupFSTreeFirst(drecKey); lookErr == nil && len(drecVal) >= 8 {
+		drecVal, found, lookErr := d.v.lookupExisting(drecKey)
+		if lookErr != nil {
+			return fmt.Errorf("apfs: MkDir: lookup %q: %w", name, lookErr)
+		}
+		if found && len(drecVal) >= 8 {
 			childOID := uint64(drecVal[0]) | uint64(drecVal[1])<<8 | uint64(drecVal[2])<<16 | uint64(drecVal[3])<<24 |
 				uint64(drecVal[4])<<32 | uint64(drecVal[5])<<40 | uint64(drecVal[6])<<48 | uint64(drecVal[7])<<56
 			ino, ierr := d.v.FindInode(childOID)
