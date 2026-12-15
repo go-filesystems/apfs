@@ -1526,9 +1526,16 @@ func (v *Volume) lookupFSTreeNode(n *btreeNode, info *btreeInfo, targetKey []byt
 	if nKeys == 0 {
 		return nil, nil, os.ErrNotExist
 	}
+	// An unreadable key is an error, never "greater": treating it as
+	// greater could steer the search to os.ErrNotExist, which callers read
+	// as "absent".
+	var keyErr error
 	cmp := func(i int) int {
 		k, kerr := r.keyAt(i)
 		if kerr != nil {
+			if keyErr == nil {
+				keyErr = kerr
+			}
 			return 1
 		}
 		return compareFSKey(k, targetKey)
@@ -1542,6 +1549,9 @@ func (v *Volume) lookupFSTreeNode(n *btreeNode, info *btreeInfo, targetKey []byt
 		} else {
 			hi = mid
 		}
+	}
+	if keyErr != nil {
+		return nil, nil, keyErr
 	}
 	idx := lo - 1
 	if n.IsLeaf() {

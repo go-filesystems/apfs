@@ -309,7 +309,11 @@ against drift.
   first (records dropped, extents freed, APSB counters updated) so
   the rename can complete — matching POSIX `rename(2)` semantics
   for the regular-file → regular-file case. Overwriting a directory
-  or a hardlinked target is rejected.
+  or a hardlinked target is rejected. Every FS-tree read of an
+  overwrite (source drec and inode, destination drec and inode) is
+  made and validated before the first write, so a read fault leaves
+  both names as they were. An unreadable FS-tree key is returned as
+  that error from lookups — never as `os.ErrNotExist` ("absent").
 - `SetXAttr(oid, name, payload)` — embedded xattr (`XATTR_DATA_EMBEDDED`)
   for short payloads; `SetXAttrStream(oid, name, payload)` — stream
   xattr (separate dstream) for large payloads.
