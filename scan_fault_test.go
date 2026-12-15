@@ -36,8 +36,8 @@ func TestCommitReportsEveryReadFault(t *testing.T) {
 		t.Fatal(err)
 	}
 	faulted := 0
+	path := filepath.Join(t.TempDir(), "run.apfs") // one file, rewritten per run
 	for k := 1; ; k++ {
-		path := filepath.Join(t.TempDir(), "run.apfs")
 		if err := os.WriteFile(path, raw, 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -112,8 +112,8 @@ func TestCreateHardlinkReportsEveryReadFault(t *testing.T) {
 		t.Fatal(err)
 	}
 	faulted := 0
+	p := filepath.Join(t.TempDir(), "run.apfs") // one file, rewritten per run
 	for k := 1; ; k++ {
-		p := filepath.Join(t.TempDir(), "run.apfs")
 		if err := os.WriteFile(p, raw, 0o600); err != nil {
 			t.Fatal(err)
 		}
