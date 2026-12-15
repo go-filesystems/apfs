@@ -1019,8 +1019,8 @@ func TestMultipleSnapshots_DeleteMiddleAndLatest(t *testing.T) {
 		t.Fatalf("DeleteSnapshot snap-a: %v", err)
 	}
 	// All snapshots gone.
-	if v.findMaxRemainingSnapXID() != 0 {
-		t.Errorf("findMaxRemainingSnapXID after full delete: want 0")
+	if got, err := v.findMaxRemainingSnapXID(); err != nil || got != 0 {
+		t.Errorf("findMaxRemainingSnapXID after full delete: got (%d, %v), want (0, nil)", got, err)
 	}
 }
 
@@ -3368,8 +3368,8 @@ func TestSmallHelpers_NotFoundBranches(t *testing.T) {
 // TestPaddrOfRoot_NilAPSB covers the nil-apsb branch.
 func TestPaddrOfRoot_NilAPSB(t *testing.T) {
 	v := &Volume{}
-	if got := paddrOfRoot(v); got != 0 {
-		t.Errorf("paddrOfRoot nil apsb: got %d, want 0", got)
+	if got, err := paddrOfRoot(v); err == nil || got != 0 {
+		t.Errorf("paddrOfRoot nil apsb: got (%d, %v), want (0, error)", got, err)
 	}
 }
 

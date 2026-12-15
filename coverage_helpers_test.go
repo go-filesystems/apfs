@@ -117,7 +117,9 @@ func TestFindMaxRemainingSnapXID(t *testing.T) {
 		t.Fatalf("DeleteSnapshot second: %v", err)
 	}
 	// Direct call too, just to pin the helper's API.
-	if got := v.findMaxRemainingSnapXID(); got == 0 {
+	if got, err := v.findMaxRemainingSnapXID(); err != nil {
+		t.Fatalf("findMaxRemainingSnapXID: %v", err)
+	} else if got == 0 {
 		// We expect some non-zero remaining xid (the "first" snapshot
 		// still exists). Failure here is informational only — the
 		// purpose of this test is coverage of the helper.

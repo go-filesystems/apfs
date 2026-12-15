@@ -156,24 +156,34 @@ func nodeValueRange(r *nodeReader, idx int) (tocOff, start, end int, err error) 
 // the leaf in place: the leaf's physical block address, the leaf's full
 // 4 KiB content, and the matching entry's index in the leaf's TOC.
 func (v *Volume) findFSTreeLeafForKey(targetKey []byte) (paddr uint64, leafBytes []byte, entryIdx int, err error) {
-	return v.findFSTreeLeafForKeyAt(v.rootNode, v.rootInfo, paddrOfRoot(v), targetKey)
+	rootPaddr, err := paddrOfRoot(v)
+	if err != nil {
+		return 0, nil, 0, err
+	}
+	return v.findFSTreeLeafForKeyAt(v.rootNode, v.rootInfo, rootPaddr, targetKey)
 }
 
 // paddrOfRoot returns the physical block address of the FS-tree root.
 // It is needed so updateInodeSizeOnDisk can write the root back when the
 // matching entry happens to live in the root itself (single-leaf tree).
-func paddrOfRoot(v *Volume) uint64 {
+// A failed object-map lookup is an error: the caller writes a block back at
+// the returned address, and 0 is the container superblock, never a valid
+// FS-tree node.
+func paddrOfRoot(v *Volume) (uint64, error) {
 	// The FS-tree root is the block we resolved at OpenVolume via
 	// omapLookup(volOmap, apsb.rootTreeOID, xidLimit). We didn't store
 	// the paddr on the volume struct; resolve it now.
 	if v.apsb == nil {
-		return 0
+		return 0, fmt.Errorf("apfs: FS-tree root: volume superblock not loaded")
 	}
 	paddr, err := v.c.omapLookup(v.volOmap, v.apsb.rootTreeOID, v.xidLimit)
 	if err != nil {
-		return 0
+		return 0, fmt.Errorf("apfs: FS-tree root: omap lookup: %w", err)
 	}
-	return paddr
+	if paddr == 0 {
+		return 0, fmt.Errorf("apfs: FS-tree root: omap maps the root to block 0")
+	}
+	return paddr, nil
 }
 
 func (v *Volume) findFSTreeLeafForKeyAt(n *btreeNode, info *btreeInfo, paddr uint64, targetKey []byte) (uint64, []byte, int, error) {
@@ -185,9 +195,16 @@ func (v *Volume) findFSTreeLeafForKeyAt(n *btreeNode, info *btreeInfo, paddr uin
 	if nKeys == 0 {
 		return 0, nil, 0, os.ErrNotExist
 	}
+	// A key that cannot be read is corruption, not "greater than the target":
+	// remember the first such error and return it instead of letting the
+	// search conclude the target is absent.
+	var keyErr error
 	cmp := func(i int) int {
 		k, kerr := r.keyAt(i)
 		if kerr != nil {
+			if keyErr == nil {
+				keyErr = fmt.Errorf("apfs: FS-tree key %d: %w", i, kerr)
+			}
 			return 1
 		}
 		return compareFSKey(k, targetKey)
@@ -203,10 +220,16 @@ func (v *Volume) findFSTreeLeafForKeyAt(n *btreeNode, info *btreeInfo, paddr uin
 				hi = mid
 			}
 		}
+		if keyErr != nil {
+			return 0, nil, 0, keyErr
+		}
 		if lo >= nKeys {
 			return 0, nil, 0, os.ErrNotExist
 		}
-		k, _ := r.keyAt(lo)
+		k, kerr := r.keyAt(lo)
+		if kerr != nil {
+			return 0, nil, 0, fmt.Errorf("apfs: FS-tree key %d: %w", lo, kerr)
+		}
 		if compareFSKey(k, targetKey) != 0 {
 			return 0, nil, 0, os.ErrNotExist
 		}
@@ -224,6 +247,9 @@ func (v *Volume) findFSTreeLeafForKeyAt(n *btreeNode, info *btreeInfo, paddr uin
 		} else {
 			hi = mid
 		}
+	}
+	if keyErr != nil {
+		return 0, nil, 0, keyErr
 	}
 	idx := lo - 1
 	if idx < 0 {
