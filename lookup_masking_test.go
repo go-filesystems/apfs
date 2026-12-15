@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -120,6 +121,69 @@ func TestWriteFileParentFaultDoesNotMkdir(t *testing.T) {
 	after, _ := os.ReadFile(path)
 	if !bytes.Equal(before, after) {
 		t.Fatal("image changed although the parent was unreadable")
+	}
+}
+
+// A name found with a corrupt (short) drec value is not a free name: WriteFile
+// and MkDir refuse and write nothing.
+func TestWriteFileMkDirRefuseShortDrecValue(t *testing.T) {
+	cases := []struct {
+		name string
+		op   func(d *driver) error
+	}{
+		{"WriteFile", func(d *driver) error { return d.WriteFile("/short.txt", []byte("x"), 0o644) }},
+		{"MkDir", func(d *driver) error { return d.MkDir("/short.txt", 0o755) }},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			d, path, _ := maskingDriver(t)
+			before, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			key := encodeDrecKey(2, "short.txt")
+			d.v.renameLookupHook = func(k []byte, next func([]byte) ([]byte, []byte, error)) ([]byte, []byte, error) {
+				if bytes.Equal(k, key) {
+					return k, []byte{1, 2, 3}, nil
+				}
+				return next(k)
+			}
+			err = tc.op(d)
+			d.v.renameLookupHook = nil
+			if err == nil {
+				t.Fatal("create went ahead over a name with a corrupt drec value")
+			}
+			after, _ := os.ReadFile(path)
+			if !bytes.Equal(before, after) {
+				t.Fatal("image changed although the create was refused")
+			}
+		})
+	}
+}
+
+// A drec pointing at an inode that cannot be read is refused by WriteFile, and
+// nothing is written.
+func TestWriteFileRefusesUnreadableInode(t *testing.T) {
+	d, path, _ := maskingDriver(t)
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := encodeDrecKey(2, "dangling.txt")
+	d.v.renameLookupHook = func(k []byte, next func([]byte) ([]byte, []byte, error)) ([]byte, []byte, error) {
+		if bytes.Equal(k, key) {
+			return k, []byte{0xFF, 0xFF, 0xFF, 0x0F, 0, 0, 0, 0}, nil // inode 0x0FFFFFFF: absent
+		}
+		return next(k)
+	}
+	err = d.WriteFile("/dangling.txt", []byte("x"), 0o644)
+	d.v.renameLookupHook = nil
+	if err == nil || !strings.Contains(err.Error(), "inode") {
+		t.Fatalf("err = %v, want an inode refusal", err)
+	}
+	after, _ := os.ReadFile(path)
+	if !bytes.Equal(before, after) {
+		t.Fatal("image changed although the write was refused")
 	}
 }
 

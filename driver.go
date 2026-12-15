@@ -354,11 +354,18 @@ func (d *driver) WriteFile(path string, data []byte, perm os.FileMode) error {
 	if lookErr != nil {
 		return fmt.Errorf("apfs: WriteFile: lookup %q: %w", path, lookErr)
 	}
-	if found && len(drecVal) >= 8 {
+	if found {
+		// A name that exists with a corrupt value is not a free name.
+		if len(drecVal) < 8 {
+			return fmt.Errorf("apfs: WriteFile: drec val too short at %q", path)
+		}
 		fileOID := uint64(drecVal[0]) | uint64(drecVal[1])<<8 | uint64(drecVal[2])<<16 | uint64(drecVal[3])<<24 |
 			uint64(drecVal[4])<<32 | uint64(drecVal[5])<<40 | uint64(drecVal[6])<<48 | uint64(drecVal[7])<<56
 		// Reject overwriting a directory.
-		ino, _ := d.v.FindInode(fileOID)
+		ino, ierr := d.v.FindInode(fileOID)
+		if ierr != nil {
+			return fmt.Errorf("apfs: WriteFile: inode %d for %q: %w", fileOID, path, ierr)
+		}
 		if ino.IsDir {
 			return fmt.Errorf("apfs: %q is a directory", path)
 		}
@@ -562,7 +569,11 @@ func (d *driver) mkdirLocked(path string, perm os.FileMode) error {
 		if lookErr != nil {
 			return fmt.Errorf("apfs: MkDir: lookup %q: %w", name, lookErr)
 		}
-		if found && len(drecVal) >= 8 {
+		if found {
+			// A name that exists with a corrupt value is not a free name.
+			if len(drecVal) < 8 {
+				return fmt.Errorf("apfs: MkDir: drec val too short at %q", name)
+			}
 			childOID := uint64(drecVal[0]) | uint64(drecVal[1])<<8 | uint64(drecVal[2])<<16 | uint64(drecVal[3])<<24 |
 				uint64(drecVal[4])<<32 | uint64(drecVal[5])<<40 | uint64(drecVal[6])<<48 | uint64(drecVal[7])<<56
 			ino, ierr := d.v.FindInode(childOID)
