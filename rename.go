@@ -38,12 +38,16 @@ import (
 // Limit: single-link source inodes only (nlink == 1). Multi-link
 // rename requires updating the corresponding J_SIBLING_LINK record's
 // stored (parent_id, name) and is left as follow-up work.
-func (v *Volume) Rename(oldParentOID uint64, oldName string, newParentOID uint64, newName string) error {
+func (v *Volume) Rename(oldParentOID uint64, oldName string, newParentOID uint64, newName string) (retErr error) {
 	v.c.mu.Lock()
 	defer v.c.mu.Unlock()
 	if v.c.w == nil {
 		return ErrReadOnly
 	}
+	// Every write below is journalled; any failure puts the image back as
+	// it was, so both names survive a fault in the middle of an overwrite.
+	undo := v.beginUndo()
+	defer undo.finish(&retErr)
 	if v.xidLimit != ^uint64(0) {
 		return fmt.Errorf("apfs: Rename on a snapshot view is not supported")
 	}
