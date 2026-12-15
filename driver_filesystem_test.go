@@ -2203,7 +2203,10 @@ func TestComputeTreeLongestKV_WithExtra(t *testing.T) {
 	bigKey := make([]byte, 10240)
 	bigVal := make([]byte, 20480)
 	extra := []fsLeafKV{{key: bigKey, val: bigVal}}
-	lk, lv := v.computeTreeLongestKV(extra)
+	lk, lv, lerr := v.computeTreeLongestKV(extra)
+	if lerr != nil {
+		t.Fatal(lerr)
+	}
 	if lk < 10240 {
 		t.Errorf("longestKey: got %d, want >= 10240", lk)
 	}

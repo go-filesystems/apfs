@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -83,6 +84,29 @@ func buildRenameImage(t *testing.T, big bool) string {
 	return path
 }
 
+// reopenedRootInfo opens a copy of the image bytes and returns the FS-tree
+// root's btreeInfo as read from disk.
+func reopenedRootInfo(t *testing.T, img []byte) *btreeInfo {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "info.apfs")
+	if err := os.WriteFile(path, img, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c, err := OpenContainer(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	v, err := c.OpenVolume(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v.rootInfo == nil {
+		t.Fatal("no root info")
+	}
+	return v.rootInfo
+}
+
 // An overwriting Rename that hits a container read fault at ANY point after
 // its first write must leave both names, with their own inodes, on the image
 // as it is when reopened. Every k-th read after the first write is faulted in
@@ -112,6 +136,33 @@ func TestRenameOverwriteReadFaultAfterFirstWriteKeepsImage(t *testing.T) {
 				}
 				srcID, dstID = drecFileID(t, v, "src.txt"), drecFileID(t, v, "dst.txt")
 				c.Close()
+			}
+			// Reference tree headers: the image before the Rename, and
+			// after a fault-free Rename.
+			baseInfo := reopenedRootInfo(t, raw)
+			var cleanInfo *btreeInfo
+			{
+				path := filepath.Join(t.TempDir(), "clean.apfs")
+				if err := os.WriteFile(path, raw, 0o600); err != nil {
+					t.Fatal(err)
+				}
+				c, err := OpenContainerRW(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				v, err := c.OpenVolume(0)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := v.Rename(2, "src.txt", 2, "dst.txt"); err != nil {
+					t.Fatal(err)
+				}
+				c.Close()
+				clean, err := os.ReadFile(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				cleanInfo = reopenedRootInfo(t, clean)
 			}
 			faulted, absorbed := 0, 0
 			defer func() { t.Logf("%d faulted runs, %d absorbed by best-effort steps", faulted, absorbed) }()
@@ -172,11 +223,17 @@ func TestRenameOverwriteReadFaultAfterFirstWriteKeepsImage(t *testing.T) {
 					if _, _, lerr := v2.lookupFSTreeFirst(encodeDrecKey(2, "src.txt")); !errors.Is(lerr, os.ErrNotExist) {
 						t.Errorf("read #%d: Rename reported success but src.txt remains: %v", k, lerr)
 					}
+					if !reflect.DeepEqual(v2.rootInfo, cleanInfo) {
+						t.Errorf("read #%d: absorbed fault left tree header %+v, fault-free Rename gives %+v", k, *v2.rootInfo, *cleanInfo)
+					}
 					c2.Close()
 					if t.Failed() {
 						return
 					}
 					continue
+				}
+				if !reflect.DeepEqual(v2.rootInfo, baseInfo) {
+					t.Errorf("read #%d: rolled-back tree header %+v, want the original %+v", k, *v2.rootInfo, *baseInfo)
 				}
 				if got := drecFileID(t, v2, "src.txt"); got != srcID {
 					t.Errorf("read #%d: src.txt -> inode %d, want %d", k, got, srcID)
@@ -190,5 +247,56 @@ func TestRenameOverwriteReadFaultAfterFirstWriteKeepsImage(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// After a failed Rename the still-open volume must hold its original
+// in-memory state, without reopening the image.
+func TestRenameFailureRestoresOpenVolumeState(t *testing.T) {
+	ioErr := errors.New("injected container read fault")
+	raw, err := os.ReadFile(buildRenameImage(t, false))
+	if err != nil {
+		t.Fatal(err)
+	}
+	restored := 0
+	for k := 1; k < 500; k++ {
+		path := filepath.Join(t.TempDir(), "run.apfs")
+		if err := os.WriteFile(path, raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		c, err := OpenContainerRW(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		v, err := c.OpenVolume(0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		node, info, apsb, cur := v.rootNode, v.rootInfo, *v.apsb, v.allocCursor
+		infoCopy, scanned := *v.rootInfo, v.scannedHighWater
+		fio := &faultIO{r: c.r, w: c.w, failAt: k, failErr: ioErr}
+		c.r, c.w = fio, fio
+		rerr := v.Rename(2, "src.txt", 2, "dst.txt")
+		c.r, c.w = fio.r, fio.w
+		if !fio.fired {
+			c.Close()
+			break
+		}
+		if rerr != nil {
+			restored++
+			if v.rootNode != node || v.rootInfo != info || *v.rootInfo != infoCopy {
+				t.Errorf("read #%d: root node/info not restored", k)
+			}
+			if *v.apsb != apsb || v.allocCursor != cur {
+				t.Errorf("read #%d: volume superblock or allocation cursor not restored", k)
+			}
+			if v.scannedHighWater != scanned {
+				t.Errorf("read #%d: scannedHighWater not restored", k)
+			}
+		}
+		c.Close()
+	}
+	if restored == 0 {
+		t.Fatal("no failed Rename was observed")
 	}
 }
