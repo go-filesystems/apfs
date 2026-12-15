@@ -1326,9 +1326,9 @@ func (v *Volume) splitRootLeafAndWrite(allEntries []fsLeafKV, rootPaddr, leafXID
 // `extra` is a list of soon-to-be-inserted entries that the scan should
 // also consider — useful when emitting a root before the matching leaf
 // rewrite (or split) has gone to disk.
-func (v *Volume) computeTreeLongestKV(extra []fsLeafKV) (uint32, uint32) {
+func (v *Volume) computeTreeLongestKV(extra []fsLeafKV) (uint32, uint32, error) {
 	longestKey, longestVal := uint32(0), uint32(0)
-	_ = v.traverseFSTree(func(k, val []byte) error {
+	terr := v.traverseFSTree(func(k, val []byte) error {
 		if uint32(len(k)) > longestKey {
 			longestKey = uint32(len(k))
 		}
@@ -1337,6 +1337,9 @@ func (v *Volume) computeTreeLongestKV(extra []fsLeafKV) (uint32, uint32) {
 		}
 		return nil
 	})
+	if terr != nil {
+		return 0, 0, fmt.Errorf("apfs: computeTreeLongestKV: %w", terr)
+	}
 	for _, e := range extra {
 		if uint32(len(e.key)) > longestKey {
 			longestKey = uint32(len(e.key))
@@ -1345,7 +1348,7 @@ func (v *Volume) computeTreeLongestKV(extra []fsLeafKV) (uint32, uint32) {
 			longestVal = uint32(len(e.val))
 		}
 	}
-	return longestKey, longestVal
+	return longestKey, longestVal, nil
 }
 
 // refreshRoot rebuilds the FS-tree root index node from the current
@@ -1438,7 +1441,10 @@ func (v *Volume) refreshRoot(rootPaddr uint64) error {
 		}
 		return v.reloadRoot(rootPaddr)
 	}
-	longestKey, longestVal := v.computeTreeLongestKV(nil)
+	longestKey, longestVal, err := v.computeTreeLongestKV(nil)
+	if err != nil {
+		return err
+	}
 	keyCount, nodeCount, err := v.computeTreeCounts(rootEntries)
 	if err != nil {
 		return err
@@ -1752,9 +1758,14 @@ func (v *Volume) promoteRoot(entries []fsLeafKV, rootPaddr, leafXID uint64, oldL
 		{key: append([]byte(nil), leftFirst...), val: encodeChildOIDValue(leftOID)},
 		{key: append([]byte(nil), rightFirst...), val: encodeChildOIDValue(rightOID)},
 	}
-	longestKey, longestVal := v.computeTreeLongestKV(nil)
+	longestKey, longestVal, err := v.computeTreeLongestKV(nil)
+	if err != nil {
+		return fmt.Errorf("apfs: promoteRoot: longest kv: %w", err)
+	}
 	keyCount := uint64(0)
-	_ = v.traverseFSTree(func(k, val []byte) error { keyCount++; return nil })
+	if err := v.traverseFSTree(func(k, val []byte) error { keyCount++; return nil }); err != nil {
+		return fmt.Errorf("apfs: promoteRoot: count keys: %w", err)
+	}
 	// Node count: existing leaves + the 2 new internal nodes + new root
 	// = walk each subtree to count nodes. For simplicity: estimate as
 	// keyCount/14 leaves + 3 internal. fsck cross-checks via total node
@@ -2204,7 +2215,10 @@ func (v *Volume) insertSiblingIntoParent(leftFirstKey []byte, leftChildOID uint6
 		if leafFitsCheck(entries, int(bs), isRoot) {
 			var block []byte
 			if isRoot {
-				longestKey, longestVal := v.computeTreeLongestKV(nil)
+				longestKey, longestVal, lerr := v.computeTreeLongestKV(nil)
+				if lerr != nil {
+					return fmt.Errorf("apfs: splitLeaf: longest kv: %w", lerr)
+				}
 				// Use placeholder counts for the first emit; refreshRoot
 				// at the end recomputes accurate totals. We're already
 				// touching the in-memory rootNode, so a single emit is

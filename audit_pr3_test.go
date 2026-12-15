@@ -247,30 +247,9 @@ func TestRenameLookupFaultsRefuse(t *testing.T) {
 				return next(k)
 			}
 		}, ioErr},
-		{"source inode unreadable after the destination is removed", true, func(srcInode []byte) func([]byte, func([]byte) ([]byte, []byte, error)) ([]byte, []byte, error) {
-			n := 0
-			return func(k []byte, next func([]byte) ([]byte, []byte, error)) ([]byte, []byte, error) {
-				if bytes.Equal(k, srcInode) {
-					if n++; n == 2 {
-						return nil, nil, ioErr
-					}
-				}
-				return next(k)
-			}
-		}, ioErr},
-		{"source inode refused after the destination is removed", true, func(srcInode []byte) func([]byte, func([]byte) ([]byte, []byte, error)) ([]byte, []byte, error) {
-			n := 0
-			return func(k []byte, next func([]byte) ([]byte, []byte, error)) ([]byte, []byte, error) {
-				kk, val, err := next(k)
-				if err == nil && bytes.Equal(k, srcInode) {
-					if n++; n == 2 {
-						val = append([]byte(nil), val...)
-						binary.LittleEndian.PutUint32(val[56:60], 2) // nlink=2
-					}
-				}
-				return kk, val, err
-			}
-		}, nil},
+		// (The source inode is no longer re-read after the destination is
+		// removed: TestRenameOverwriteReadFaultKeepsBothNames covers every
+		// read of an overwrite.)
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

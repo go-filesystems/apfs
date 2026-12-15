@@ -732,7 +732,7 @@ func (v *Volume) CreateHardlink(targetOID, newParentOID uint64, newName string) 
 		//
 		// Read drec_type from any existing drec for this inode by
 		// scanning the FS-tree. We just need ONE hit to learn the type.
-		_ = v.traverseFSTree(func(k, val []byte) error {
+		if terr := v.traverseFSTree(func(k, val []byte) error {
 			_, typ, jerr := jKeyHeader(k)
 			if jerr != nil || typ != jTypeDirRec || len(val) < 18 {
 				return nil
@@ -743,7 +743,9 @@ func (v *Volume) CreateHardlink(targetOID, newParentOID uint64, newName string) 
 			}
 			primaryDrecType = binary.LittleEndian.Uint16(val[16:18])
 			return nil
-		})
+		}); terr != nil {
+			return fmt.Errorf("apfs: link: scan drec type: %w", terr)
+		}
 		sibIDAlias, err := v.nextInodeOID()
 		if err != nil {
 			return err

@@ -310,7 +310,7 @@ func (c *Container) refreshAPSBNextObjID(bs uint64) error {
 		highest := uint64(0x10) // APFS_MIN_USER_INO_NUM
 		var numFiles, numDirs, numSymlinks, numOther uint64
 		if v.rootNode != nil {
-			_ = v.traverseFSTree(func(k, val []byte) error {
+			if terr := v.traverseFSTree(func(k, val []byte) error {
 				oid, typ, jerr := jKeyHeader(k)
 				if jerr != nil {
 					return nil
@@ -370,7 +370,9 @@ func (c *Container) refreshAPSBNextObjID(bs uint64) error {
 					}
 				}
 				return nil
-			})
+			}); terr != nil {
+				return fmt.Errorf("apfs: commit: scan FS-tree: %w", terr)
+			}
 		}
 		next := highest + 1
 		writeBuf := make([]byte, len(apsbBlock))

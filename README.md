@@ -309,7 +309,17 @@ against drift.
   first (records dropped, extents freed, APSB counters updated) so
   the rename can complete — matching POSIX `rename(2)` semantics
   for the regular-file → regular-file case. Overwriting a directory
-  or a hardlinked target is rejected.
+  or a hardlinked target is rejected. The source and destination
+  records are read and validated before the first write. The
+  driver updates the FS tree in place and still reads between its
+  writes, so every write of a Rename is journalled (the pre-image is
+  read before the write); if any step fails, the journal is written
+  back and both names, with their own inodes, are as they were. The
+  rollback is best effort: a write fault while undoing is returned
+  joined to the original error, and a crash or power loss in the
+  middle of a Rename is not covered (there is no single commit
+  point). An unreadable FS-tree key is returned as that error from
+  lookups — never as `os.ErrNotExist` ("absent").
 - `SetXAttr(oid, name, payload)` — embedded xattr (`XATTR_DATA_EMBEDDED`)
   for short payloads; `SetXAttrStream(oid, name, payload)` — stream
   xattr (separate dstream) for large payloads.

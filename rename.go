@@ -38,12 +38,16 @@ import (
 // Limit: single-link source inodes only (nlink == 1). Multi-link
 // rename requires updating the corresponding J_SIBLING_LINK record's
 // stored (parent_id, name) and is left as follow-up work.
-func (v *Volume) Rename(oldParentOID uint64, oldName string, newParentOID uint64, newName string) error {
+func (v *Volume) Rename(oldParentOID uint64, oldName string, newParentOID uint64, newName string) (retErr error) {
 	v.c.mu.Lock()
 	defer v.c.mu.Unlock()
 	if v.c.w == nil {
 		return ErrReadOnly
 	}
+	// Every write below is journalled; any failure puts the image back as
+	// it was, so both names survive a fault in the middle of an overwrite.
+	undo := v.beginUndo()
+	defer undo.finish(&retErr)
 	if v.xidLimit != ^uint64(0) {
 		return fmt.Errorf("apfs: Rename on a snapshot view is not supported")
 	}
@@ -143,14 +147,10 @@ func (v *Volume) Rename(oldParentOID uint64, oldName string, newParentOID uint64
 		// DeleteFile may have reloaded v.rootNode and v.rootInfo, so
 		// the rest of this function picks up the post-delete state
 		// (rootPaddr is stable since the OMAP doesn't move on a
-		// single-leaf rewrite). The source inode was read from the
-		// pre-delete tree: read it again from the post-delete one.
-		if _, inodeVal, err = v.renameLookup(inodeKey); err != nil {
-			return fmt.Errorf("apfs: Rename: lookup inode %d after removing %q: %w", fileID, newName, err)
-		}
-		if err := checkRenameInode(fileID, inodeVal); err != nil {
-			return err
-		}
+		// single-leaf rewrite). The source inode is NOT read again: it
+		// was read and validated above, before the first write, and
+		// removing another file's records does not change it. A read
+		// after the delete could fail with the destination already gone.
 	} else if !errors.Is(lookErr, os.ErrNotExist) {
 		// An unreadable destination is not an absent one: inserting a
 		// second drec under the same name would corrupt the directory.
