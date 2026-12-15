@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -79,8 +80,17 @@ func TestPaddrOfRootErrors(t *testing.T) {
 		t.Fatalf("healthy volume: paddrOfRoot = (%d, %v)", p, err)
 	}
 	v.apsb.rootTreeOID = 0xdeadbeef
-	if p, err := paddrOfRoot(v); err == nil || p != 0 {
+	p, err := paddrOfRoot(v)
+	if err == nil || p != 0 {
 		t.Fatalf("unmapped root: paddrOfRoot = (%d, %v), want (0, error)", p, err)
+	}
+	// The lookup failure itself is what is reported, not a later symptom.
+	if !strings.Contains(err.Error(), "omap lookup") {
+		t.Errorf("unmapped root: error %q does not name the omap lookup", err)
+	}
+	v.apsb = nil
+	if _, err := paddrOfRoot(v); err == nil || !strings.Contains(err.Error(), "not loaded") {
+		t.Errorf("nil superblock: err = %v, want a 'not loaded' error", err)
 	}
 }
 

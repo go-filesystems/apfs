@@ -170,11 +170,13 @@ func TestRenameOverwriteReadFaultAfterFirstWriteKeepsImage(t *testing.T) {
 			if testing.Short() && big {
 				stride = 7 // -short samples every 7th read; the full run faults them all
 			}
+			// One image file for every run: a TempDir per run keeps every
+			// copy until the test ends and fills the disk.
+			path := filepath.Join(t.TempDir(), "run.apfs")
 			for k := 1; ; k++ {
 				if k > 40 && (k-1)%stride != 0 {
 					continue
 				}
-				path := filepath.Join(t.TempDir(), "run.apfs")
 				if err := os.WriteFile(path, raw, 0o600); err != nil {
 					t.Fatal(err)
 				}
@@ -259,8 +261,8 @@ func TestRenameFailureRestoresOpenVolumeState(t *testing.T) {
 		t.Fatal(err)
 	}
 	restored := 0
+	path := filepath.Join(t.TempDir(), "run.apfs")
 	for k := 1; k < 500; k++ {
-		path := filepath.Join(t.TempDir(), "run.apfs")
 		if err := os.WriteFile(path, raw, 0o600); err != nil {
 			t.Fatal(err)
 		}
