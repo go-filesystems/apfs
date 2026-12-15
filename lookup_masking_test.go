@@ -148,10 +148,10 @@ func TestWriteFileMkDirRefuseShortDrecValue(t *testing.T) {
 				}
 				return next(k)
 			}
-			err = tc.op(d)
+			noPanic(t, tc.name, func() { err = tc.op(d) })
 			d.v.renameLookupHook = nil
-			if err == nil {
-				t.Fatal("create went ahead over a name with a corrupt drec value")
+			if err == nil || !strings.Contains(err.Error(), "too short") {
+				t.Fatalf("err = %v, want a \"drec val too short\" refusal", err)
 			}
 			after, _ := os.ReadFile(path)
 			if !bytes.Equal(before, after) {
