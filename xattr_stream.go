@@ -78,7 +78,11 @@ func (v *Volume) SetXAttrStream(targetOID uint64, name string, payload []byte) e
 	//    under the same key will overwrite the old via upsert.
 	var toRemoveKeys [][]byte
 	xKeyExisting := encodeXattrKey(targetOID, name)
-	if _, oldXVal, lerr := v.lookupFSTreeFirst(xKeyExisting); lerr == nil {
+	oldXVal, oldFound, lerr := v.lookupExisting(xKeyExisting)
+	if lerr != nil {
+		return fmt.Errorf("apfs: SetXAttrStream: lookup existing xattr: %w", lerr)
+	}
+	if oldFound {
 		if len(oldXVal) < 4 {
 			return fmt.Errorf("apfs: SetXAttrStream: existing xattr val too short")
 		}
