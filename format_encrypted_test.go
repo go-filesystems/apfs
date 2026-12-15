@@ -219,10 +219,10 @@ func TestFormatContainerEncrypted_VolumeMetadataIsPlaintext(t *testing.T) {
 	// layer applies only to user file data per Apple's reference DMG
 	// (probed via TestProbe_AppleEncryptedAPSBDecrypt).
 	cases := []struct {
-		paddr        uint64
-		wantTypeLow  uint16
-		extraCheck   func(t *testing.T, p []byte)
-		describe     string
+		paddr       uint64
+		wantTypeLow uint16
+		extraCheck  func(t *testing.T, p []byte)
+		describe    string
 	}{
 		{paddr: formatAPSBBlock, wantTypeLow: 0x0D, describe: "APSB", extraCheck: func(t *testing.T, p []byte) {
 			t.Helper()
@@ -406,7 +406,7 @@ func parseVEKBlobWrappedKey(t *testing.T, der []byte) []byte {
 	body := skipSeqHeader(der)
 	pos := 0
 	pos += 2 + int(body[pos+1]) // [0]
-	pos += 1                     // [1] tag
+	pos += 1                    // [1] tag
 	hLen, hOff := readLen(body, pos)
 	pos = hOff + hLen
 	pos += 1 // [2] tag
@@ -418,7 +418,7 @@ func parseVEKBlobWrappedKey(t *testing.T, der []byte) []byte {
 
 	ipos := 0
 	ipos += 2 + int(inner[ipos+1]) // [0]
-	ipos += 1                       // [1] tag
+	ipos += 1                      // [1] tag
 	uLen, uOff := readLen(inner, ipos)
 	ipos = uOff + uLen
 	ipos += 1 // [2] tag

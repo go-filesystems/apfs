@@ -664,7 +664,7 @@ func TestStress_ManyFiles(t *testing.T) {
 //  3. Creates two more files, C and D.
 //  4. Does NOT commit; closes via the
 //     OS without going through Close.   → C and D may or may not survive,
-//                                          but A and B MUST.
+//     but A and B MUST.
 //
 // This validates that the commit boundary is honoured: post-commit data
 // survives a crash, pre-commit data is opportunistic.
@@ -756,11 +756,11 @@ func TestStress_FsyncSemantics(t *testing.T) {
 // io errors on a configurable fraction of operations. Used to verify the
 // driver propagates I/O errors cleanly instead of panicking.
 type faultyBackend struct {
-	inner     interface {
+	inner interface {
 		ReadAt(p []byte, off int64) (int, error)
 		WriteAt(p []byte, off int64) (int, error)
 	}
-	failEvery int        // fail once every N ops (0 disables; e.g. 10 == 10%)
+	failEvery int // fail once every N ops (0 disables; e.g. 10 == 10%)
 	rng       *rand.Rand
 	mu        sync.Mutex // protects rng
 	reads     atomic.Int64

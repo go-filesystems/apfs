@@ -17,9 +17,9 @@ import (
 // definitive F-2 parity test. It runs `fsck_apfs -nld -F -r 0` (with
 // passphrase via stdin) against:
 //
-//   1. Apple's reference encrypted DMG (`/tmp/appleref/ref.dmg`,
-//      created by `diskutil apfs encryptVolume`)
-//   2. Our `FormatContainerEncryptedGPT` output
+//  1. Apple's reference encrypted DMG (`/tmp/appleref/ref.dmg`,
+//     created by `diskutil apfs encryptVolume`)
+//  2. Our `FormatContainerEncryptedGPT` output
 //
 // and asserts both fail with the SAME fsck failure mode:
 //

@@ -16,10 +16,10 @@ func TestAlignUpU64(t *testing.T) {
 	cases := []struct {
 		n, align, want uint64
 	}{
-		{42, 0, 42},      // align=0: passthrough
-		{16, 8, 16},      // already aligned
-		{17, 8, 24},      // round up
-		{0, 8, 0},        // zero
+		{42, 0, 42}, // align=0: passthrough
+		{16, 8, 16}, // already aligned
+		{17, 8, 24}, // round up
+		{0, 8, 0},   // zero
 		{4097, 4096, 8192},
 	}
 	for _, c := range cases {

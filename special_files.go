@@ -19,10 +19,10 @@ import (
 
 // POSIX file-type bits (mode high nibble).
 const (
-	modeFIFO  uint16 = 0o010000 // S_IFIFO
-	modeCHR   uint16 = 0o020000 // S_IFCHR
-	modeBLK   uint16 = 0o060000 // S_IFBLK
-	modeSOCK  uint16 = 0o140000 // S_IFSOCK
+	modeFIFO uint16 = 0o010000 // S_IFIFO
+	modeCHR  uint16 = 0o020000 // S_IFCHR
+	modeBLK  uint16 = 0o060000 // S_IFBLK
+	modeSOCK uint16 = 0o140000 // S_IFSOCK
 )
 
 // APFS drec types — `dir_rec_flags` low byte (apfs_raw.h).
@@ -202,11 +202,11 @@ func encodeSpecialInodeValue(oid, parentID uint64, mode uint16, xfieldType byte,
 	val := make([]byte, baseLen+xfHeader+xfEntry+rdevPaddedLen)
 	fillInodeBase(val, oid, parentID, mode)
 	xf := val[baseLen:]
-	binary.LittleEndian.PutUint16(xf[0:2], 1)              // count = 1
-	binary.LittleEndian.PutUint16(xf[2:4], rdevPaddedLen)  // used_data_len
-	xf[4] = xfieldType                                      // type = INO_EXT_TYPE_RDEV
-	xf[5] = 0                                               // flags
-	binary.LittleEndian.PutUint16(xf[6:8], rdevDataLen)    // size = 4
+	binary.LittleEndian.PutUint16(xf[0:2], 1)             // count = 1
+	binary.LittleEndian.PutUint16(xf[2:4], rdevPaddedLen) // used_data_len
+	xf[4] = xfieldType                                    // type = INO_EXT_TYPE_RDEV
+	xf[5] = 0                                             // flags
+	binary.LittleEndian.PutUint16(xf[6:8], rdevDataLen)   // size = 4
 	binary.LittleEndian.PutUint32(xf[xfHeader+xfEntry:xfHeader+xfEntry+4], rdev)
 	return val
 }

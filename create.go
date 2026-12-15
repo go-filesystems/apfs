@@ -577,7 +577,7 @@ func encodeDrecValueWithSiblingID(fileID uint64, fileType uint16, siblingID uint
 	xf := v[baseLen:]
 	binary.LittleEndian.PutUint16(xf[0:2], 1)        // count = 1
 	binary.LittleEndian.PutUint16(xf[2:4], sibIDLen) // used_data_len
-	xf[4] = 0x01                                      // INO_EXT_TYPE_SIBLING_ID
+	xf[4] = 0x01                                     // INO_EXT_TYPE_SIBLING_ID
 	xf[5] = 0
 	binary.LittleEndian.PutUint16(xf[6:8], sibIDLen) // size = 8
 	binary.LittleEndian.PutUint64(xf[xfHeader+xfEntry:xfHeader+xfEntry+8], siblingID)
@@ -1638,17 +1638,17 @@ func encodeInodeValue(oid, parentID, size, allocedSize uint64, mode uint16) []by
 	binary.LittleEndian.PutUint32(val[76:80], uint32(os.Getegid()))
 	binary.LittleEndian.PutUint16(val[80:82], mode)
 	xf := val[baseLen:]
-	binary.LittleEndian.PutUint16(xf[0:2], 1)         // count = 1
+	binary.LittleEndian.PutUint16(xf[0:2], 1)          // count = 1
 	binary.LittleEndian.PutUint16(xf[2:4], dstreamLen) // used_data_len
 	xf[4] = 0x08                                       // INO_EXT_TYPE_DSTREAM
 	xf[5] = 0
 	binary.LittleEndian.PutUint16(xf[6:8], dstreamLen)
 	dst := xf[xfHeader+xfEntry:]
-	binary.LittleEndian.PutUint64(dst[0:8], size)        // size (logical)
+	binary.LittleEndian.PutUint64(dst[0:8], size)         // size (logical)
 	binary.LittleEndian.PutUint64(dst[8:16], allocedSize) // alloced_size (block-aligned)
-	binary.LittleEndian.PutUint64(dst[16:24], 0)         // default_crypto_id
-	binary.LittleEndian.PutUint64(dst[24:32], size)      // total_bytes_written
-	binary.LittleEndian.PutUint64(dst[32:40], 0)         // total_bytes_read
+	binary.LittleEndian.PutUint64(dst[16:24], 0)          // default_crypto_id
+	binary.LittleEndian.PutUint64(dst[24:32], size)       // total_bytes_written
+	binary.LittleEndian.PutUint64(dst[32:40], 0)          // total_bytes_read
 	return val
 }
 
