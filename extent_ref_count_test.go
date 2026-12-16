@@ -1,6 +1,7 @@
 package filesystem_apfs
 
 import (
+	"bytes"
 	"encoding/binary"
 	"fmt"
 	"os"
@@ -67,7 +68,15 @@ func checkExtentRefCounts(v *Volume) error {
 // CreateFile of a sequence that promotes the extent-ref tree, and after
 // deletions, the root's counters must equal a walk of the tree.
 func TestExtentRefCountsMatchTreeAfterEveryOperation(t *testing.T) {
-	runExtentRefCountsMatch(t, 152, 40)
+	runExtentRefCountsMatch(t, 152, 0, 40)
+}
+
+// TestExtentRefCountsMatchTreeAfterMiddleDeletes deletes files from the
+// middle of the tree, so no removal changes a leaf's first key and the root
+// is not rewritten by the writer itself: only the counter refresh in
+// extentRefModifyLeafMultiLevel keeps bt_key_count right.
+func TestExtentRefCountsMatchTreeAfterMiddleDeletes(t *testing.T) {
+	runExtentRefCountsMatch(t, 135, 100, 10)
 }
 
 // TestExtentRefCountsMatchTreeLevel2 is the same check on a level-2 tree
@@ -80,7 +89,7 @@ func TestExtentRefCountsMatchTreeLevel2(t *testing.T) {
 	prev := extentRefInternalCapEntries
 	extentRefInternalCapEntries = 4
 	defer func() { extentRefInternalCapEntries = prev }()
-	runExtentRefCountsMatch(t, 700, 100)
+	runExtentRefCountsMatch(t, 700, 0, 100)
 }
 
 // promotedExtRefVolume returns a volume whose extent-ref tree has been
@@ -205,6 +214,78 @@ func TestRefreshExtentRefRootCountsErrors(t *testing.T) {
 	}
 }
 
+// TestExtentRefWalkRefusesHostileTrees feeds the counter walk trees an image
+// could carry: a root entry pointing back at the root (unbounded recursion,
+// an unrecoverable stack overflow without the level check), a child of the
+// wrong level, a root claiming an absurd level, a leaf flag that disagrees
+// with the level, and more nodes than the container has blocks.
+func TestExtentRefWalkRefusesHostileTrees(t *testing.T) {
+	hdr := objPhysSize
+	cases := []struct {
+		name string
+		want string
+		run  func(t *testing.T, v *Volume, child uint64)
+	}{
+		{"self loop", "level", func(t *testing.T, v *Volume, child uint64) {
+			root := v.apsb.extentRefOID
+			patchBlock(t, v, root, true, func(raw []byte) {
+				var old, repl [8]byte
+				binary.LittleEndian.PutUint64(old[:], child)
+				binary.LittleEndian.PutUint64(repl[:], root)
+				i := bytes.Index(raw[hdr:], old[:])
+				if i < 0 {
+					t.Fatal("child pointer not found in root")
+				}
+				copy(raw[hdr+i:], repl[:])
+			})
+		}},
+		{"child level wrong", "level", func(t *testing.T, v *Volume, child uint64) {
+			patchBlock(t, v, child, true, func(raw []byte) {
+				binary.LittleEndian.PutUint16(raw[hdr+2:hdr+4], 5)
+			})
+		}},
+		{"root level absurd", "exceeds", func(t *testing.T, v *Volume, _ uint64) {
+			patchBlock(t, v, v.apsb.extentRefOID, true, func(raw []byte) {
+				binary.LittleEndian.PutUint16(raw[hdr+2:hdr+4], 60000)
+			})
+		}},
+		{"leaf flag disagrees", "leaf flag", func(t *testing.T, v *Volume, child uint64) {
+			patchBlock(t, v, child, true, func(raw []byte) {
+				flags := binary.LittleEndian.Uint16(raw[hdr : hdr+2])
+				binary.LittleEndian.PutUint16(raw[hdr:hdr+2], flags&^btnFlagLeaf)
+			})
+		}},
+		{"more nodes than blocks", "blocks", func(t *testing.T, v *Volume, _ uint64) {
+			v.c.sb.blockCount = 2
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			v, child := promotedExtRefVolume(t)
+			tc.run(t, v, child)
+			defer func() {
+				if r := recover(); r != nil {
+					t.Fatalf("walk panicked instead of refusing: %v", r)
+				}
+			}()
+			_, _, err := v.countExtentRefTree(v.apsb.extentRefOID)
+			if err == nil {
+				t.Fatal("hostile tree was counted")
+			}
+			if !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("error %q lacks %q", err, tc.want)
+			}
+			if tc.name == "self loop" {
+				// the writer path the reviewer crashed: CreateFile must
+				// come back with an error, not overflow the stack.
+				if _, err := v.CreateFile(2, "after-loop", []byte("x")); err == nil {
+					t.Fatal("CreateFile succeeded on a self-looping extent-ref tree")
+				}
+			}
+		})
+	}
+}
+
 // TestCountExtentRefTreeRefusesUnparseableNode asserts the walk's parse
 // refusal as an assertion: a node that readBTreeNode rejects must come back
 // as an error, not be dereferenced (a recovered panic is reported as a
@@ -256,7 +337,7 @@ func TestExtentRefWritersReturnTheirOwnError(t *testing.T) {
 	})
 }
 
-func runExtentRefCountsMatch(t *testing.T, nCreate, nDelete int) {
+func runExtentRefCountsMatch(t *testing.T, nCreate, delFrom, nDelete int) {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "extref.apfs")
 	if err := os.WriteFile(path, nil, 0o600); err != nil {
@@ -285,7 +366,7 @@ func runExtentRefCountsMatch(t *testing.T, nCreate, nDelete int) {
 			t.Fatalf("after CreateFile %d: %v", i, err)
 		}
 	}
-	for i, name := range names[:nDelete] {
+	for i, name := range names[delFrom : delFrom+nDelete] {
 		if err := v.DeleteFile(2, name); err != nil {
 			t.Fatalf("DeleteFile %d: %v", i, err)
 		}

@@ -352,9 +352,31 @@ func (v *Volume) refreshExtentRefRootCounts() error {
 	return nil
 }
 
+// extentRefMaxWalkLevel bounds the recursion depth of countExtentRefTree:
+// the writers support level <= 3, and a crafted root claiming more is
+// refused instead of walked.
+const extentRefMaxWalkLevel = 8
+
 // countExtentRefTree returns the number of leaf records and of nodes in
-// the extent-ref subtree rooted at paddr.
+// the extent-ref tree rooted at paddr. The root's own level is taken from
+// its node; every child must sit exactly one level below its parent (a
+// leaf at level 0), so a pointer back at an ancestor, or at a node of the
+// wrong level, is refused rather than followed: the walk's depth is bounded
+// by the root level (<= extentRefMaxWalkLevel) and the number of nodes
+// visited by the container's block count, since each node of a genuine tree
+// is a distinct block. The image is untrusted input.
 func (v *Volume) countExtentRefTree(paddr uint64) (keys, nodes uint64, err error) {
+	budget := v.c.sb.blockCount
+	return v.countExtentRefSubtree(paddr, -1, &budget)
+}
+
+// countExtentRefSubtree is countExtentRefTree below the root; wantLevel < 0
+// accepts the node's own level (the root).
+func (v *Volume) countExtentRefSubtree(paddr uint64, wantLevel int, budget *uint64) (keys, nodes uint64, err error) {
+	if *budget == 0 {
+		return 0, 0, fmt.Errorf("apfs: extentref walk: more nodes than the container has blocks")
+	}
+	*budget--
 	raw, err := v.c.readBlock(paddr)
 	if err != nil {
 		return 0, 0, err
@@ -362,6 +384,15 @@ func (v *Volume) countExtentRefTree(paddr uint64) (keys, nodes uint64, err error
 	n, err := readBTreeNode(raw)
 	if err != nil {
 		return 0, 0, err
+	}
+	if wantLevel >= 0 && int(n.level) != wantLevel {
+		return 0, 0, fmt.Errorf("apfs: extentref walk: node %d has level %d, parent expects %d", paddr, n.level, wantLevel)
+	}
+	if n.level > extentRefMaxWalkLevel {
+		return 0, 0, fmt.Errorf("apfs: extentref walk: node %d level %d exceeds %d", paddr, n.level, extentRefMaxWalkLevel)
+	}
+	if n.IsLeaf() != (n.level == 0) {
+		return 0, 0, fmt.Errorf("apfs: extentref walk: node %d leaf flag disagrees with level %d", paddr, n.level)
 	}
 	if n.IsLeaf() {
 		return uint64(n.nKeys), 1, nil
@@ -372,7 +403,7 @@ func (v *Volume) countExtentRefTree(paddr uint64) (keys, nodes uint64, err error
 	}
 	nodes = 1
 	for _, e := range ents {
-		k, c, err := v.countExtentRefTree(e.childPaddr)
+		k, c, err := v.countExtentRefSubtree(e.childPaddr, int(n.level)-1, budget)
 		if err != nil {
 			return 0, 0, err
 		}
