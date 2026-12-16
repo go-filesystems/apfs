@@ -327,6 +327,92 @@ func (v *Volume) promoteExtentRefToTwoLevel(rootPaddr, rootXID uint64, allEntrie
 	return nil
 }
 
+// refreshExtentRefRootCounts walks the (multi-level) extent-ref tree and
+// rewrites the root's btree_info_t bt_key_count / bt_node_count in place
+// with what the tree holds. fsck_apfs checks both
+// counters against a walk (Apple File System Reference, B-Trees).
+func (v *Volume) refreshExtentRefRootCounts() error {
+	rootPaddr := v.apsb.extentRefOID
+	raw, err := v.c.readBlock(rootPaddr)
+	if err != nil {
+		return fmt.Errorf("apfs: extentref counts: read root: %w", err)
+	}
+	keys, nodes, err := v.countExtentRefTree(rootPaddr)
+	if err != nil {
+		return fmt.Errorf("apfs: extentref counts: walk: %w", err)
+	}
+	off := len(raw) - btreeInfoSize
+	binary.LittleEndian.PutUint64(raw[off+24:off+32], keys)
+	binary.LittleEndian.PutUint64(raw[off+32:off+40], nodes)
+	sealBlock(raw)
+	bs := int64(v.physicalBlockSize())
+	if _, err := v.c.w.WriteAt(raw, int64(rootPaddr)*bs); err != nil {
+		return fmt.Errorf("apfs: extentref counts: write root: %w", err)
+	}
+	return nil
+}
+
+// extentRefMaxWalkLevel bounds the recursion depth of countExtentRefTree:
+// the writers support level <= 3, and a crafted root claiming more is
+// refused instead of walked.
+const extentRefMaxWalkLevel = 8
+
+// countExtentRefTree returns the number of leaf records and of nodes in
+// the extent-ref tree rooted at paddr. The root's own level is taken from
+// its node; every child must sit exactly one level below its parent (a
+// leaf at level 0), so a pointer back at an ancestor, or at a node of the
+// wrong level, is refused rather than followed: the walk's depth is bounded
+// by the root level (<= extentRefMaxWalkLevel) and the number of nodes
+// visited by the container's block count, since each node of a genuine tree
+// is a distinct block. The image is untrusted input.
+func (v *Volume) countExtentRefTree(paddr uint64) (keys, nodes uint64, err error) {
+	budget := v.c.sb.blockCount
+	return v.countExtentRefSubtree(paddr, -1, &budget)
+}
+
+// countExtentRefSubtree is countExtentRefTree below the root; wantLevel < 0
+// accepts the node's own level (the root).
+func (v *Volume) countExtentRefSubtree(paddr uint64, wantLevel int, budget *uint64) (keys, nodes uint64, err error) {
+	if *budget == 0 {
+		return 0, 0, fmt.Errorf("apfs: extentref walk: more nodes than the container has blocks")
+	}
+	*budget--
+	raw, err := v.c.readBlock(paddr)
+	if err != nil {
+		return 0, 0, err
+	}
+	n, err := readBTreeNode(raw)
+	if err != nil {
+		return 0, 0, err
+	}
+	if wantLevel >= 0 && int(n.level) != wantLevel {
+		return 0, 0, fmt.Errorf("apfs: extentref walk: node %d has level %d, parent expects %d", paddr, n.level, wantLevel)
+	}
+	if n.level > extentRefMaxWalkLevel {
+		return 0, 0, fmt.Errorf("apfs: extentref walk: node %d level %d exceeds %d", paddr, n.level, extentRefMaxWalkLevel)
+	}
+	if n.IsLeaf() != (n.level == 0) {
+		return 0, 0, fmt.Errorf("apfs: extentref walk: node %d leaf flag disagrees with level %d", paddr, n.level)
+	}
+	if n.IsLeaf() {
+		return uint64(n.nKeys), 1, nil
+	}
+	ents, err := readExtentRefInternalEntries(n, raw)
+	if err != nil {
+		return 0, 0, err
+	}
+	nodes = 1
+	for _, e := range ents {
+		k, c, err := v.countExtentRefSubtree(e.childPaddr, int(n.level)-1, budget)
+		if err != nil {
+			return 0, 0, err
+		}
+		keys += k
+		nodes += c
+	}
+	return keys, nodes, nil
+}
+
 // decodePhysExtKey extracts the phys_block uint64 from a j_phys_ext
 // key (8 bytes total; type tag in the top 4 bits).
 func decodePhysExtKey(k []byte) uint64 {
@@ -352,6 +438,17 @@ func decodePhysExtKey(k []byte) uint64 {
 //     "level-4 not supported" error (next-step).
 //   - level >= 4: not yet implemented.
 func (v *Volume) extentRefAppendMultiLevel(rootBytes []byte, rootNode *btreeNode, physBlock, blockCount, owningInode uint64) error {
+	if err := v.extentRefAppendNoCounts(rootBytes, rootNode, physBlock, blockCount, owningInode); err != nil {
+		return err
+	}
+	// An append that neither splits nor changes a first key leaves the
+	// root untouched, so bt_key_count / bt_node_count go stale (issue 74).
+	return v.refreshExtentRefRootCounts()
+}
+
+// extentRefAppendNoCounts is extentRefAppendMultiLevel without the
+// root-counter refresh.
+func (v *Volume) extentRefAppendNoCounts(rootBytes []byte, rootNode *btreeNode, physBlock, blockCount, owningInode uint64) error {
 	if rootNode.level >= 4 {
 		return fmt.Errorf("apfs: extentref level=%d > 3 not yet supported for writes", rootNode.level)
 	}
@@ -985,6 +1082,16 @@ func (v *Volume) rewriteExtentRefRootAtLevel(rootPaddr, rootXID uint64, entries 
 // leaf's entries, and writes the modified leaf back. Used by the
 // remove and length-update paths.
 func (v *Volume) extentRefModifyLeafMultiLevel(rootBytes []byte, rootNode *btreeNode, physBlock uint64, modify func([]fsLeafKV) ([]fsLeafKV, error)) error {
+	if err := v.extentRefModifyLeafNoCounts(rootBytes, rootNode, physBlock, modify); err != nil {
+		return err
+	}
+	// A removal changes the key count without touching the root (issue 74).
+	return v.refreshExtentRefRootCounts()
+}
+
+// extentRefModifyLeafNoCounts is extentRefModifyLeafMultiLevel without the
+// root-counter refresh.
+func (v *Volume) extentRefModifyLeafNoCounts(rootBytes []byte, rootNode *btreeNode, physBlock uint64, modify func([]fsLeafKV) ([]fsLeafKV, error)) error {
 	if rootNode.level >= 2 {
 		return v.extentRefModifyLeafLevel2(rootBytes, rootNode, physBlock, modify)
 	}
