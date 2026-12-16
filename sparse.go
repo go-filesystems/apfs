@@ -43,7 +43,7 @@ func (v *Volume) CreateSparseFile(parentOID uint64, name string, size uint64) (u
 		return 0, fmt.Errorf("apfs: CreateSparseFile: empty name")
 	}
 	bs := v.physicalBlockSize()
-	rootPaddr, err := v.c.omapLookup(v.volOmap, v.apsb.rootTreeOID, v.xidLimit)
+	rootPaddr, err := paddrOfRoot(v)
 	if err != nil {
 		return 0, err
 	}

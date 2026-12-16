@@ -155,7 +155,7 @@ func (v *Volume) OverwriteFile(oid uint64, newData []byte) error {
 		return fmt.Errorf("apfs: OverwriteFile: lookup inode %d: %w", oid, err)
 	}
 	bs := v.physicalBlockSize()
-	rootPaddr, err := v.c.omapLookup(v.volOmap, v.apsb.rootTreeOID, v.xidLimit)
+	rootPaddr, err := paddrOfRoot(v)
 	if err != nil {
 		return fmt.Errorf("apfs: OverwriteFile: resolve FS-tree root: %w", err)
 	}
@@ -455,7 +455,7 @@ func (v *Volume) shrinkFileExtents(oid uint64, extents []fileExtentInfo, newCap,
 		return 0, nil
 	}
 
-	rootPaddr, err := v.c.omapLookup(v.volOmap, v.apsb.rootTreeOID, v.xidLimit)
+	rootPaddr, err := paddrOfRoot(v)
 	if err != nil {
 		return 0, fmt.Errorf("apfs: shrinkExtents: resolve FS-tree root: %w", err)
 	}

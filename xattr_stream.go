@@ -63,7 +63,7 @@ func (v *Volume) SetXAttrStream(targetOID uint64, name string, payload []byte) e
 		return fmt.Errorf("apfs: SetXAttrStream: empty payload (use SetXAttr instead)")
 	}
 	bs := v.physicalBlockSize()
-	rootPaddr, err := v.c.omapLookup(v.volOmap, v.apsb.rootTreeOID, v.xidLimit)
+	rootPaddr, err := paddrOfRoot(v)
 	if err != nil {
 		return err
 	}

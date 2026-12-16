@@ -67,7 +67,7 @@ func (v *Volume) Rename(oldParentOID uint64, oldName string, newParentOID uint64
 		return fmt.Errorf("apfs: Rename: source and destination are identical")
 	}
 	bs := v.physicalBlockSize()
-	rootPaddr, err := v.c.omapLookup(v.volOmap, v.apsb.rootTreeOID, v.xidLimit)
+	rootPaddr, err := paddrOfRoot(v)
 	if err != nil {
 		return fmt.Errorf("apfs: Rename: resolve FS-tree root: %w", err)
 	}
