@@ -134,7 +134,7 @@ func (v *Volume) createFileCompressed(parentOID uint64, name string, data []byte
 		return 0, fmt.Errorf("apfs: CreateFileCompressed: %w", err)
 	}
 
-	rootPaddr, err := v.c.omapLookup(v.volOmap, v.apsb.rootTreeOID, v.xidLimit)
+	rootPaddr, err := paddrOfRoot(v)
 	if err != nil {
 		return 0, fmt.Errorf("apfs: CreateFileCompressed: resolve FS-tree root: %w", err)
 	}

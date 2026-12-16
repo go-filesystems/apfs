@@ -1835,7 +1835,7 @@ func (v *Volume) descendToLeafPath(targetKey []byte) (leafPaddr, leafOID uint64,
 	// The root has no enclosing parent — we know its paddr from the
 	// volume OMAP, but reuse the value that's already cached on the
 	// container (apsb.rootTreeOID via omapLookup).
-	rootPaddr, err := v.c.omapLookup(v.volOmap, v.apsb.rootTreeOID, v.xidLimit)
+	rootPaddr, err := paddrOfRoot(v)
 	if err != nil {
 		return 0, 0, nil, fmt.Errorf("apfs: descend: resolve fs-tree root: %w", err)
 	}

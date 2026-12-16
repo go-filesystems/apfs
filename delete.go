@@ -62,7 +62,7 @@ func (v *Volume) deleteFileLocked(parentOID uint64, name string) error {
 		parentOID = apfsRootDirInoNum
 	}
 	bs := v.physicalBlockSize()
-	rootPaddr, err := v.c.omapLookup(v.volOmap, v.apsb.rootTreeOID, v.xidLimit)
+	rootPaddr, err := paddrOfRoot(v)
 	if err != nil {
 		return fmt.Errorf("apfs: DeleteFile: resolve FS-tree root: %w", err)
 	}
@@ -245,7 +245,7 @@ func (v *Volume) deleteFileLocked(parentOID uint64, name string) error {
 // mode flags these as orphans on a non-hardlinked inode.
 func (v *Volume) deleteHardlinkAlias(parentOID uint64, name string, fileOID uint64, drecKey []byte) error {
 	bs := v.physicalBlockSize()
-	rootPaddr, err := v.c.omapLookup(v.volOmap, v.apsb.rootTreeOID, v.xidLimit)
+	rootPaddr, err := paddrOfRoot(v)
 	if err != nil {
 		return fmt.Errorf("apfs: DeleteFile (alias): resolve FS-tree root: %w", err)
 	}
@@ -755,7 +755,7 @@ func (v *Volume) DeleteDirectory(parentOID uint64, name string) error {
 		parentOID = apfsRootDirInoNum
 	}
 	bs := v.physicalBlockSize()
-	rootPaddr, err := v.c.omapLookup(v.volOmap, v.apsb.rootTreeOID, v.xidLimit)
+	rootPaddr, err := paddrOfRoot(v)
 	if err != nil {
 		return fmt.Errorf("apfs: DeleteDirectory: resolve FS-tree root: %w", err)
 	}

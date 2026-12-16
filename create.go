@@ -79,7 +79,7 @@ func (v *Volume) CreateFileMode(parentOID uint64, name string, data []byte, perm
 	}
 	extBlocks := extLen / bs
 
-	rootPaddr, err := v.c.omapLookup(v.volOmap, v.apsb.rootTreeOID, v.xidLimit)
+	rootPaddr, err := paddrOfRoot(v)
 	if err != nil {
 		return 0, fmt.Errorf("apfs: CreateFile: resolve FS-tree root: %w", err)
 	}
@@ -277,7 +277,7 @@ func (v *Volume) CreateSymlink(parentOID uint64, name, target string) (uint64, e
 		return 0, fmt.Errorf("apfs: CreateSymlink: empty target")
 	}
 	bs := v.physicalBlockSize()
-	rootPaddr, err := v.c.omapLookup(v.volOmap, v.apsb.rootTreeOID, v.xidLimit)
+	rootPaddr, err := paddrOfRoot(v)
 	if err != nil {
 		return 0, fmt.Errorf("apfs: CreateSymlink: resolve FS-tree root: %w", err)
 	}
@@ -466,7 +466,7 @@ func (v *Volume) SetXAttr(oid uint64, name string, payload []byte) error {
 		return fmt.Errorf("apfs: SetXAttr: empty name")
 	}
 	bs := v.physicalBlockSize()
-	rootPaddr, err := v.c.omapLookup(v.volOmap, v.apsb.rootTreeOID, v.xidLimit)
+	rootPaddr, err := paddrOfRoot(v)
 	if err != nil {
 		return fmt.Errorf("apfs: SetXAttr: resolve FS-tree root: %w", err)
 	}
@@ -619,7 +619,7 @@ func (v *Volume) CreateHardlink(targetOID, newParentOID uint64, newName string) 
 		newParentOID = apfsRootDirInoNum
 	}
 	bs := v.physicalBlockSize()
-	rootPaddr, err := v.c.omapLookup(v.volOmap, v.apsb.rootTreeOID, v.xidLimit)
+	rootPaddr, err := paddrOfRoot(v)
 	if err != nil {
 		return fmt.Errorf("apfs: CreateHardlink: resolve FS-tree root: %w", err)
 	}
@@ -853,7 +853,7 @@ func (v *Volume) CreateDirectory(parentOID uint64, name string, perm uint16) (ui
 		return 0, fmt.Errorf("apfs: CreateDirectory: empty name")
 	}
 	bs := v.physicalBlockSize()
-	rootPaddr, err := v.c.omapLookup(v.volOmap, v.apsb.rootTreeOID, v.xidLimit)
+	rootPaddr, err := paddrOfRoot(v)
 	if err != nil {
 		return 0, fmt.Errorf("apfs: CreateDirectory: resolve FS-tree root: %w", err)
 	}
