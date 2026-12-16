@@ -1425,10 +1425,11 @@ func (v *Volume) nextInodeOID() (uint64, error) {
 	if !v.scannedNextOID {
 		highest := uint64(999) // so the first allocation is 1000
 		if err := v.traverseFSTree(func(k, val []byte) error {
-			oid, typ, jerr := jKeyHeader(k)
-			if jerr != nil || typ != jTypeInode {
-				return nil
-			}
+			// Every record kind carries a file-system object id in its
+			// j_key_t (inode, sibling map, data stream of an xattr or an
+			// extent), so all of them floor the counter. A key too short
+			// to hold one yields id 0 and floors nothing.
+			oid, _, _ := jKeyHeader(k)
 			if oid > highest {
 				highest = oid
 			}
@@ -1457,9 +1458,6 @@ func (v *Volume) nextInodeOID() (uint64, error) {
 		}
 		if apsbBlock, err = v.c.readBlock(apsbPaddr); err != nil {
 			return 0, fmt.Errorf("apfs: next object id: read APSB at paddr %d: %w", apsbPaddr, err)
-		}
-		if len(apsbBlock) < apsbNextObjIDOff+8 {
-			return 0, fmt.Errorf("apfs: next object id: APSB block too short")
 		}
 		stored := binary.LittleEndian.Uint64(apsbBlock[apsbNextObjIDOff : apsbNextObjIDOff+8])
 		if stored == 0 {

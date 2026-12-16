@@ -374,9 +374,7 @@ func (c *Container) refreshAPSBNextObjID(bs uint64) error {
 				return fmt.Errorf("apfs: commit: scan FS-tree: %w", terr)
 			}
 		}
-		if highest == ^uint64(0) {
-			return ErrObjectIDSpace
-		}
+		// highest comes from j_key_t ids, which are 60 bits wide, so +1 cannot wrap.
 		next := highest + 1
 		// The counter only ever moves up: an allocation that left no
 		// inode behind (a deleted file, an xattr stream) still consumed
