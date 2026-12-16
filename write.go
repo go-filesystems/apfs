@@ -50,6 +50,12 @@ func (v *Volume) WriteFile(inode Inode, data []byte) error {
 	if err := v.checkSnapshotGuard(); err != nil {
 		return err
 	}
+	// Resolve the FS-tree root before any block is written: the size update
+	// below needs it, and a refusal after the data write would leave the
+	// image modified.
+	if _, err := paddrOfRoot(v); err != nil {
+		return err
+	}
 	if err := v.writeFileInPlaceLocked(inode, data); err != nil {
 		return err
 	}

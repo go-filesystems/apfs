@@ -9,11 +9,16 @@ import (
 )
 
 // rootOps lists every public writer that resolves the FS-tree root through
-// paddrOfRoot, with arguments that would otherwise be valid on the volume
-// built by followupVolume (inode srcID named src.txt in the root directory 2).
-func rootOps(v *Volume, srcID uint64) map[string]func() error {
+// paddrOfRoot, on the volume built by followupVolume (inode srcID named
+// src.txt in the root directory 2) plus a five-block file bigID. The
+// arguments are valid except DeleteDirectory's, which names a directory that
+// does not exist: it reaches the root error only because the root is resolved
+// before the lookup. writeInode is src.txt as FindInode returns it.
+func rootOps(v *Volume, srcID, bigID uint64, writeInode Inode) map[string]func() error {
 	data := []byte("payload")
 	return map[string]func() error{
+		"WriteFile":            func() error { return v.WriteFile(writeInode, []byte("new")) },
+		"TruncateFileShrink":   func() error { return v.TruncateFile(bigID, 4096) },
 		"CreateFile":           func() error { _, err := v.CreateFile(2, "a", data); return err },
 		"CreateFileMode":       func() error { _, err := v.CreateFileMode(2, "a", data, 0o644); return err },
 		"CreateFileCompressed": func() error { _, err := v.CreateFileCompressed(2, "c", bytes.Repeat(data, 64)); return err },
@@ -88,12 +93,20 @@ func TestRootPaddrHelperRefusesUntrustedRoot(t *testing.T) {
 	for _, st := range states {
 		t.Run(st.name, func(t *testing.T) {
 			v, path, srcID := followupVolume(t)
+			bigID, err := v.CreateFile(2, "big.bin", bytes.Repeat([]byte{7}, 5*4096))
+			if err != nil {
+				t.Fatal(err)
+			}
+			writeInode, err := v.FindInode(srcID)
+			if err != nil {
+				t.Fatal(err)
+			}
 			st.inject(t, v, path)
 			before, err := os.ReadFile(path)
 			if err != nil {
 				t.Fatal(err)
 			}
-			for name, op := range rootOps(v, srcID) {
+			for name, op := range rootOps(v, srcID, bigID, writeInode) {
 				func() {
 					defer func() {
 						if r := recover(); r != nil {
