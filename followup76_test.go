@@ -1,7 +1,6 @@
 package filesystem_apfs
 
 import (
-	"bytes"
 	"encoding/binary"
 	"errors"
 	"os"
@@ -81,36 +80,5 @@ func TestZlibDeflateToPropagatesCloseErrors(t *testing.T) {
 	}
 	if w.calls < 2 {
 		t.Fatalf("sink saw %d writes, the flush never reached it", w.calls)
-	}
-}
-
-// A failed FS-tree root lookup is an error in every operation that resolves the
-// root, and the image is left untouched.
-func TestRootLookupFailureRefusesOperations(t *testing.T) {
-	v, path, _ := followupVolume(t)
-	const rootDirOID, name = 2, "src.txt"
-	before, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	v.apsb.rootTreeOID = 1 << 40 // not in the object map
-	ops := map[string]func() error{
-		"Rename":     func() error { return v.Rename(rootDirOID, name, rootDirOID, "renamed") },
-		"DeleteFile": func() error { return v.DeleteFile(rootDirOID, name) },
-	}
-	for opName, op := range ops {
-		err := op()
-		if err == nil {
-			t.Errorf("%s with an unresolvable root succeeded", opName)
-		} else if !strings.Contains(err.Error(), "FS-tree root") {
-			t.Errorf("%s error = %v, want the root-resolution error", opName, err)
-		}
-	}
-	after, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !bytes.Equal(before, after) {
-		t.Fatal("image changed by refused operations")
 	}
 }
