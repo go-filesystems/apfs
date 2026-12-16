@@ -382,6 +382,11 @@ func (c *Container) refreshAPSBNextObjID(bs uint64) error {
 		if stored := binary.LittleEndian.Uint64(apsbBlock[0xB0:0xB8]); stored > next {
 			next = stored
 		}
+		// The counter may equal SYSTEM_OBJ_ID_MARK (the last user id was
+		// handed out) but never exceed it: refuse, never mask.
+		if next > systemObjIDMark {
+			return fmt.Errorf("apfs: commit: %w: apfs_next_obj_id %#x is past SYSTEM_OBJ_ID_MARK", ErrObjectIDSpace, next)
+		}
 		writeBuf := make([]byte, len(apsbBlock))
 		copy(writeBuf, apsbBlock)
 		binary.LittleEndian.PutUint64(writeBuf[0xB0:0xB8], next)

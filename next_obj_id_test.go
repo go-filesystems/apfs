@@ -228,7 +228,11 @@ func TestNextObjIDRefusesCraftedCounters(t *testing.T) {
 	}{
 		{"zero", 0, true},
 		{"max", math.MaxUint64, true},
-		{"huge", 1 << 62, false},
+		{"2^60", 1 << 60, true},
+		{"2^62", 1 << 62, true},
+		{"system mark", systemObjIDMark, true},
+		{"system mark+1", systemObjIDMark + 1, true},
+		{"just below the mark", systemObjIDMark - 1, false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -264,40 +268,62 @@ func TestNextObjIDRefusesCraftedCounters(t *testing.T) {
 	}
 }
 
-// The last id of the 64-bit space is handed out once; the counter then sits
-// at MaxUint64 and the following allocation is refused instead of wrapping.
+// The last user id (SYSTEM_OBJ_ID_MARK-1) is handed out once; the counter then
+// sits at the mark and the following allocation is refused: ids from the mark
+// up are reserved, and an id never exceeds the 60 bits of OBJ_ID_MASK.
 func TestNextObjIDRefusesToWrap(t *testing.T) {
 	path := objIDFixture(t)
 	c, v := openObjIDVolume(t, path)
 	defer c.Close()
-	setStoredNextObjID(t, v, math.MaxUint64-1)
+	setStoredNextObjID(t, v, systemObjIDMark-1)
 
 	id, err := v.CreateFile(2, "last", []byte("x"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if id != math.MaxUint64-1 {
-		t.Fatalf("id = %d", id)
+	if id != systemObjIDMark-1 {
+		t.Fatalf("id = %#x", id)
 	}
-	if got := storedNextObjID(t, v); got != math.MaxUint64 {
-		t.Fatalf("counter = %d, want MaxUint64", got)
+	if id&^uint64(0x0fffffffffffffff) != 0 {
+		t.Fatalf("id %#x does not fit OBJ_ID_MASK", id)
+	}
+	if got := storedNextObjID(t, v); got != systemObjIDMark {
+		t.Fatalf("counter = %#x, want SYSTEM_OBJ_ID_MARK", got)
 	}
 	if _, err := v.CreateFile(2, "wrap", []byte("x")); !errors.Is(err, ErrObjectIDSpace) {
 		t.Fatalf("CreateFile past the last id: err = %v, want ErrObjectIDSpace", err)
 	}
+	if got := storedNextObjID(t, v); got != systemObjIDMark {
+		t.Fatalf("refused allocation moved the counter to %#x", got)
+	}
 	// A handle without a persisted counter (cursor in memory only) must
 	// refuse at the same boundary.
-	mem := &Volume{c: c, scannedNextOID: true, allocOIDCursor: math.MaxUint64 - 1}
+	mem := &Volume{c: c, scannedNextOID: true, allocOIDCursor: systemObjIDMark - 1}
 	if _, err := mem.nextInodeOID(); !errors.Is(err, ErrObjectIDSpace) {
-		t.Fatalf("in-memory cursor at Max-1: err = %v, want ErrObjectIDSpace", err)
+		t.Fatalf("in-memory cursor at mark-1: err = %v, want ErrObjectIDSpace", err)
 	}
 	mem.allocOIDCursor = math.MaxUint64
 	if _, err := mem.nextInodeOID(); !errors.Is(err, ErrObjectIDSpace) {
 		t.Fatalf("in-memory cursor at Max: err = %v, want ErrObjectIDSpace", err)
 	}
-	mem.allocOIDCursor = math.MaxUint64 - 2
-	if id, err := mem.nextInodeOID(); err != nil || id != math.MaxUint64-1 {
-		t.Fatalf("in-memory cursor at Max-2: id=%d err=%v", id, err)
+	mem.allocOIDCursor = systemObjIDMark - 2
+	if id, err := mem.nextInodeOID(); err != nil || id != systemObjIDMark-1 {
+		t.Fatalf("in-memory cursor at mark-2: id=%#x err=%v", id, err)
+	}
+}
+
+// Commit refuses a counter past SYSTEM_OBJ_ID_MARK instead of rewriting it.
+func TestCommitRefusesNextObjIDPastSystemMark(t *testing.T) {
+	path := objIDFixture(t)
+	c, v := openObjIDVolume(t, path)
+	defer c.Close()
+	setStoredNextObjID(t, v, systemObjIDMark+1)
+	if err := c.Commit(); !errors.Is(err, ErrObjectIDSpace) {
+		t.Fatalf("Commit err = %v, want ErrObjectIDSpace", err)
+	}
+	setStoredNextObjID(t, v, systemObjIDMark)
+	if err := c.Commit(); err != nil {
+		t.Fatalf("Commit with the counter at the mark: %v", err)
 	}
 }
 

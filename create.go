@@ -35,7 +35,6 @@ import (
 	"errors"
 	"fmt"
 	"hash/crc32"
-	"math"
 	"os"
 	"time"
 )
@@ -1440,7 +1439,9 @@ func (v *Volume) nextInodeOID() (uint64, error) {
 		v.allocOIDCursor = highest
 		v.scannedNextOID = true
 	}
-	if v.allocOIDCursor == math.MaxUint64 {
+	// A cursor at or past the last user id cannot grant another one. The
+	// comparison is made before +1, so a crafted cursor cannot wrap it.
+	if v.allocOIDCursor >= systemObjIDMark-1 {
 		return 0, ErrObjectIDSpace
 	}
 	next := v.allocOIDCursor + 1
@@ -1467,8 +1468,12 @@ func (v *Volume) nextInodeOID() (uint64, error) {
 			next = stored
 		}
 	}
-	if next == math.MaxUint64 {
-		return 0, ErrObjectIDSpace
+	// An object id is 60 bits wide (OBJ_ID_MASK) and the ids from
+	// SYSTEM_OBJ_ID_MARK up are reserved for the system (Apple File System
+	// Reference, Object Identifiers, p.72): a stored counter that reaches
+	// them, or an allocation that would, is refused, never masked.
+	if next >= systemObjIDMark {
+		return 0, fmt.Errorf("%w: next id %#x is in the reserved range from %#x", ErrObjectIDSpace, next, uint64(systemObjIDMark))
 	}
 	if persist {
 		binary.LittleEndian.PutUint64(apsbBlock[apsbNextObjIDOff:apsbNextObjIDOff+8], next+1)
@@ -1483,6 +1488,11 @@ func (v *Volume) nextInodeOID() (uint64, error) {
 
 // apsbNextObjIDOff is the offset of apfs_next_obj_id in apfs_superblock_t.
 const apsbNextObjIDOff = 0xB0
+
+// systemObjIDMark is SYSTEM_OBJ_ID_MARK: object ids from it up are reserved
+// for the system, and the id space below it fits the 60 bits of OBJ_ID_MASK
+// (0x0fffffffffffffff) that j_key_t leaves for an id.
+const systemObjIDMark = 0x0fffffff00000000
 
 // ErrObjectIDSpace is returned when no file-system object id can be handed
 // out without reusing or wrapping one: apfs_next_obj_id is 0, or the id
