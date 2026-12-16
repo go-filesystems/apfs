@@ -37,9 +37,10 @@ func encodePhysExtKey(physBlock uint64) []byte {
 }
 
 // encodePhysExtValue serialises a j_phys_ext_val:
-//   +0  uint64 len_and_kind   — block count in low 60 bits, kind in high 4
-//   +8  uint64 owning_obj_id  — owning inode oid
-//   +16 int32  refcnt         — reference count (1 for a single owner)
+//
+//	+0  uint64 len_and_kind   — block count in low 60 bits, kind in high 4
+//	+8  uint64 owning_obj_id  — owning inode oid
+//	+16 int32  refcnt         — reference count (1 for a single owner)
 //
 // kind = APFS_KIND_NEW (1) for newly written extents.
 func encodePhysExtValue(blockCount, owningInode uint64, refcnt int32) []byte {

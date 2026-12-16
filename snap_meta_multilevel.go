@@ -50,7 +50,6 @@ var snapMetaInternalNonRootCapEntries = 0
 // path without writing thousands of snapshots.
 var snapMetaInternalCapEntries = 0
 
-
 // snapMetaIndexEntry is one (firstKey, child_paddr) pair carried by a
 // level-1 snap-meta internal node.
 type snapMetaIndexEntry struct {

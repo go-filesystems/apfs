@@ -35,6 +35,7 @@ import (
 	"compress/zlib"
 	"encoding/binary"
 	"fmt"
+	"io"
 	"os"
 	"time"
 
@@ -220,11 +221,18 @@ func buildDecmpfsRepresentation(data []byte, codec CompressionCodec) (decmpfsRep
 func chooseInlineBody(data []byte, codec CompressionCodec) (uint32, []byte, error) {
 	switch codec {
 	case CompressZlib:
-		return decmpfsTypeZlibInline, zlibDeflate(data), nil
+		z, err := zlibDeflate(data)
+		if err != nil {
+			return 0, nil, err
+		}
+		return decmpfsTypeZlibInline, z, nil
 	case CompressLZVN:
 		return decmpfsTypeLZVNInline, lzfse.CompressLZVN(data), nil
 	case CompressAuto:
-		z := zlibDeflate(data)
+		z, err := zlibDeflate(data)
+		if err != nil {
+			return 0, nil, err
+		}
 		l := lzfse.CompressLZVN(data)
 		if len(l) < len(z) {
 			return decmpfsTypeLZVNInline, l, nil
@@ -246,14 +254,27 @@ func buildDecmpfsHeader(cmpType uint32, uncompressedSize uint64) []byte {
 }
 
 // zlibDeflate returns data compressed as a zlib stream at default
-// compression level. Writing to a bytes.Buffer never fails, so the write
-// and close errors are structurally unreachable.
-func zlibDeflate(data []byte) []byte {
+// compression level. Writing to a bytes.Buffer cannot fail today, but the
+// write and close errors are propagated anyway (see zlibDeflateTo).
+func zlibDeflate(data []byte) ([]byte, error) {
 	var b bytes.Buffer
-	w := zlib.NewWriter(&b)
-	_, _ = w.Write(data)
-	_ = w.Close()
-	return b.Bytes()
+	if err := zlibDeflateTo(&b, data); err != nil {
+		return nil, err
+	}
+	return b.Bytes(), nil
+}
+
+// zlibDeflateTo writes data to dst as a zlib stream, returning the first
+// write or close error.
+func zlibDeflateTo(dst io.Writer, data []byte) error {
+	w := zlib.NewWriter(dst)
+	if _, err := w.Write(data); err != nil {
+		return fmt.Errorf("apfs: zlib deflate: %w", err)
+	}
+	if err := w.Close(); err != nil {
+		return fmt.Errorf("apfs: zlib deflate: close: %w", err)
+	}
+	return nil
 }
 
 // buildLZVNRsrcFork builds a com.apple.ResourceFork payload in Apple's real
@@ -309,9 +330,9 @@ func buildLZVNRsrcFork(data []byte) []byte {
 // j_inode_flags bits relevant to compressed files (Apple File System
 // Reference / apfs_raw.h).
 const (
-	inodeFlagHasRsrcFork        uint64 = 0x00004000 // INODE_HAS_RSRC_FORK
-	inodeFlagNoRsrcFork         uint64 = 0x00008000 // INODE_NO_RSRC_FORK
-	inodeFlagHasUncompressedSz  uint64 = 0x00040000 // INODE_HAS_UNCOMPRESSED_SIZE
+	inodeFlagHasRsrcFork       uint64 = 0x00004000 // INODE_HAS_RSRC_FORK
+	inodeFlagNoRsrcFork        uint64 = 0x00008000 // INODE_NO_RSRC_FORK
+	inodeFlagHasUncompressedSz uint64 = 0x00040000 // INODE_HAS_UNCOMPRESSED_SIZE
 )
 
 // encodeCompressedInodeValue serialises a J_INODE_VAL for a transparently
@@ -342,8 +363,8 @@ func encodeCompressedInodeValue(oid, parentID, uncompressedSize uint64, mode uin
 		internalFlags |= inodeFlagNoRsrcFork
 	}
 	binary.LittleEndian.PutUint64(val[48:56], internalFlags)
-	binary.LittleEndian.PutUint32(val[56:60], 1)                  // nlink = 1
-	binary.LittleEndian.PutUint32(val[60:64], 6)                  // default_protection_class F
+	binary.LittleEndian.PutUint32(val[56:60], 1)                   // nlink = 1
+	binary.LittleEndian.PutUint32(val[60:64], 6)                   // default_protection_class F
 	binary.LittleEndian.PutUint32(val[68:72], bsdFlagUFCompressed) // bsd_flags: UF_COMPRESSED
 	binary.LittleEndian.PutUint32(val[72:76], uint32(os.Geteuid()))
 	binary.LittleEndian.PutUint32(val[76:80], uint32(os.Getegid()))

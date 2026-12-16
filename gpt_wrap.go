@@ -32,13 +32,12 @@ import (
 )
 
 const (
-	gptHeaderSize  = 92
-	gptEntrySize   = 128
-	gptMaxEntries  = 128
-	gptEntriesLBAs = int64(gptMaxEntries) * gptEntrySize / gptSectorSize // 32
-	gptPartFirstLBA = int64(2048) // partition starts at byte offset 1 MiB
+	gptHeaderSize   = 92
+	gptEntrySize    = 128
+	gptMaxEntries   = 128
+	gptEntriesLBAs  = int64(gptMaxEntries) * gptEntrySize / gptSectorSize // 32
+	gptPartFirstLBA = int64(2048)                                         // partition starts at byte offset 1 MiB
 )
-
 
 // appleAPFSPartTypeGUID is the GPT partition type GUID for Apple_APFS,
 // already defined in gpt.go and reused here.

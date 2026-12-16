@@ -290,9 +290,9 @@ func encodeAPSBExplicit(block []byte, label string, fsIndex uint32, apsbOID, fsT
 	encodeObjHeader(block, apsbOID, defaultFormatXID, objTypeAPFSVolume, 0, objStorageVirtual)
 	copy(block[0x20:0x24], apsbMagicASCII)
 	binary.LittleEndian.PutUint32(block[0x24:0x28], fsIndex)
-	binary.LittleEndian.PutUint64(block[0x28:0x30], 0x2)            // apfs_features = HARDLINK_MAP_RECORDS
-	binary.LittleEndian.PutUint64(block[0x38:0x40], 0x1)            // apfs_incompatible_features = CASE_INSENSITIVE
-	binary.LittleEndian.PutUint64(block[0x58:0x60], 5)              // apfs_fs_alloc_count
+	binary.LittleEndian.PutUint64(block[0x28:0x30], 0x2) // apfs_features = HARDLINK_MAP_RECORDS
+	binary.LittleEndian.PutUint64(block[0x38:0x40], 0x1) // apfs_incompatible_features = CASE_INSENSITIVE
+	binary.LittleEndian.PutUint64(block[0x58:0x60], 5)   // apfs_fs_alloc_count
 	const wmcsMajorVersion uint16 = 5
 	const wmcsProtectionClassF uint32 = 6
 	const wmcsKeyRevision uint16 = 1

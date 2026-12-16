@@ -226,10 +226,10 @@ func encodeXattrStreamValue(xattrObjID, size, allocSize uint64) []byte {
 	binary.LittleEndian.PutUint16(v[2:4], xdataLen)
 	binary.LittleEndian.PutUint64(v[4:12], xattrObjID)
 	// j_dstream (40 bytes):
-	binary.LittleEndian.PutUint64(v[12:20], size)        // size
-	binary.LittleEndian.PutUint64(v[20:28], allocSize)   // alloced_size
-	binary.LittleEndian.PutUint64(v[28:36], 0)           // default_crypto_id
-	binary.LittleEndian.PutUint64(v[36:44], size)        // total_bytes_written
-	binary.LittleEndian.PutUint64(v[44:52], 0)           // total_bytes_read
+	binary.LittleEndian.PutUint64(v[12:20], size)      // size
+	binary.LittleEndian.PutUint64(v[20:28], allocSize) // alloced_size
+	binary.LittleEndian.PutUint64(v[28:36], 0)         // default_crypto_id
+	binary.LittleEndian.PutUint64(v[36:44], size)      // total_bytes_written
+	binary.LittleEndian.PutUint64(v[44:52], 0)         // total_bytes_read
 	return v
 }

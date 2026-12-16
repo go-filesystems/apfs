@@ -295,10 +295,10 @@ func TestConcurrentStress_ReaderHeavy(t *testing.T) {
 	}
 
 	const (
-		readers       = 32
-		writers       = 2
-		readerRounds  = 4
-		perWriterOps  = 20
+		readers      = 32
+		writers      = 2
+		readerRounds = 4
+		perWriterOps = 20
 	)
 	var wg sync.WaitGroup
 	var readOps, writeOps atomic.Int64

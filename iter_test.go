@@ -9,8 +9,9 @@ import (
 // (a) walks every key once in ascending order across a multi-leaf tree,
 // (b) honours an early-stop signal from the visit callback,
 // (c) supports arbitrary seek targets (the "rightmost ≤ target" descent
-//     followed by leaf "first ≥ target" binary search must always land us
-//     on the correct first leaf entry, not one too early or one too late).
+//
+//	followed by leaf "first ≥ target" binary search must always land us
+//	on the correct first leaf entry, not one too early or one too late).
 func TestSeekAndIterate_StopsOnRangeBoundary(t *testing.T) {
 	// Layout (10 blocks):
 	//   0  NX SB

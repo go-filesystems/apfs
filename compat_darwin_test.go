@@ -2091,7 +2091,7 @@ func TestCompatNative_OverwriteFileGrowKextRoundTrip(t *testing.T) {
 		t.Fatalf("CreateFile: %v", err)
 	}
 	big := append(
-		bytes.Repeat([]byte{'A'}, 4096), // overwrites the first extent
+		bytes.Repeat([]byte{'A'}, 4096),    // overwrites the first extent
 		bytes.Repeat([]byte{'B'}, 1024)..., // tail goes into the new second extent
 	)
 	if err := v.OverwriteFile(fileOID, big); err != nil {

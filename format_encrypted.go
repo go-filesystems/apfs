@@ -86,17 +86,17 @@ const (
 // Paddrs reuse formatXPDataBase+4..+6 (= 13, 14, 15) — the data-area
 // slots that our unencrypted format leaves zero-filled.
 const (
-	formatFQIPRootBlock     uint64 = formatXPDataBase + 4 // 13
-	formatFQMainRootBlock   uint64 = formatXPDataBase + 5 // 14
-	formatIntegrityBlock    uint64 = formatXPDataBase + 6 // 15
-	formatFQIPRootOID       uint64 = 1027                 // matches Apple's reference
-	formatFQMainRootOID     uint64 = 1029                 // matches Apple's reference
-	formatIntegrityOID      uint64 = 1030                 // matches Apple's reference
-	objTypeBTreeEphemeral   uint32 = 0x80000002           // EPHEMERAL | BTREE
-	objTypeIntegrityMeta    uint32 = 0x80000012           // EPHEMERAL | INTEGRITY_META
-	objSubtypeFreeQueue     uint32 = 0x09                 // SPACEMAN_FREE_QUEUE
-	apfsBTNodeFlagsEmpty    uint16 = 0x0007               // ROOT | LEAF | FIXED_KV
-	apfsFQTOCSpaceLen       uint16 = 0x0240               // 576 — matches Apple
+	formatFQIPRootBlock   uint64 = formatXPDataBase + 4 // 13
+	formatFQMainRootBlock uint64 = formatXPDataBase + 5 // 14
+	formatIntegrityBlock  uint64 = formatXPDataBase + 6 // 15
+	formatFQIPRootOID     uint64 = 1027                 // matches Apple's reference
+	formatFQMainRootOID   uint64 = 1029                 // matches Apple's reference
+	formatIntegrityOID    uint64 = 1030                 // matches Apple's reference
+	objTypeBTreeEphemeral uint32 = 0x80000002           // EPHEMERAL | BTREE
+	objTypeIntegrityMeta  uint32 = 0x80000012           // EPHEMERAL | INTEGRITY_META
+	objSubtypeFreeQueue   uint32 = 0x09                 // SPACEMAN_FREE_QUEUE
+	apfsBTNodeFlagsEmpty  uint16 = 0x0007               // ROOT | LEAF | FIXED_KV
+	apfsFQTOCSpaceLen     uint16 = 0x0240               // 576 — matches Apple
 )
 
 // FormatContainerEncrypted writes a fresh APFS container at path with
@@ -296,31 +296,31 @@ func newFQTreeRootBlock(oid uint64) []byte {
 	// btn_phys at +32: empty single-leaf root with FIXED_KV.
 	off := 32
 	binary.LittleEndian.PutUint16(block[off:off+2], apfsBTNodeFlagsEmpty)
-	binary.LittleEndian.PutUint16(block[off+2:off+4], 0)         // level
-	binary.LittleEndian.PutUint32(block[off+4:off+8], 0)         // nkeys
-	binary.LittleEndian.PutUint16(block[off+8:off+10], 0)        // table_space.off (= 0 relative to data area start)
+	binary.LittleEndian.PutUint16(block[off+2:off+4], 0)  // level
+	binary.LittleEndian.PutUint32(block[off+4:off+8], 0)  // nkeys
+	binary.LittleEndian.PutUint16(block[off+8:off+10], 0) // table_space.off (= 0 relative to data area start)
 	binary.LittleEndian.PutUint16(block[off+10:off+12], apfsFQTOCSpaceLen)
 	// free_space.off is RELATIVE to the end of table_space (= 0 means
 	// "free area starts immediately after the TOC reserved region").
 	// fsck_apfs rejects absolute offsets here with "invalid btn_free_space".
 	freeLen := uint16(4096 - 56 - int(apfsFQTOCSpaceLen) - btreeInfoSize)
-	binary.LittleEndian.PutUint16(block[off+12:off+14], 0)       // free_space.off = 0 (after table_space)
+	binary.LittleEndian.PutUint16(block[off+12:off+14], 0) // free_space.off = 0 (after table_space)
 	binary.LittleEndian.PutUint16(block[off+14:off+16], freeLen)
-	binary.LittleEndian.PutUint16(block[off+16:off+18], 0xFFFF)  // key_free_list.off (none)
-	binary.LittleEndian.PutUint16(block[off+18:off+20], 0)       // key_free_list.len
-	binary.LittleEndian.PutUint16(block[off+20:off+22], 0xFFFF)  // val_free_list.off (none)
-	binary.LittleEndian.PutUint16(block[off+22:off+24], 0)       // val_free_list.len
+	binary.LittleEndian.PutUint16(block[off+16:off+18], 0xFFFF) // key_free_list.off (none)
+	binary.LittleEndian.PutUint16(block[off+18:off+20], 0)      // key_free_list.len
+	binary.LittleEndian.PutUint16(block[off+20:off+22], 0xFFFF) // val_free_list.off (none)
+	binary.LittleEndian.PutUint16(block[off+22:off+24], 0)      // val_free_list.len
 
 	// btreeInfo trailer at end of block.
 	bi := block[4096-btreeInfoSize:]
 	binary.LittleEndian.PutUint32(bi[0:4], btreeFlagEphemeral|btreeFlagAllowGhosts)
-	binary.LittleEndian.PutUint32(bi[4:8], 4096)  // bt_node_size
-	binary.LittleEndian.PutUint32(bi[8:12], 16)   // bt_key_size (apfs_spaceman_free_queue_key_t)
-	binary.LittleEndian.PutUint32(bi[12:16], 8)   // bt_val_size (uint64 count)
-	binary.LittleEndian.PutUint32(bi[16:20], 16)  // bt_longest_key
-	binary.LittleEndian.PutUint32(bi[20:24], 8)   // bt_longest_val
-	binary.LittleEndian.PutUint64(bi[24:32], 0)   // bt_key_count
-	binary.LittleEndian.PutUint64(bi[32:40], 1)   // bt_node_count
+	binary.LittleEndian.PutUint32(bi[4:8], 4096) // bt_node_size
+	binary.LittleEndian.PutUint32(bi[8:12], 16)  // bt_key_size (apfs_spaceman_free_queue_key_t)
+	binary.LittleEndian.PutUint32(bi[12:16], 8)  // bt_val_size (uint64 count)
+	binary.LittleEndian.PutUint32(bi[16:20], 16) // bt_longest_key
+	binary.LittleEndian.PutUint32(bi[20:24], 8)  // bt_longest_val
+	binary.LittleEndian.PutUint64(bi[24:32], 0)  // bt_key_count
+	binary.LittleEndian.PutUint64(bi[32:40], 1)  // bt_node_count
 	sealBlock(block)
 	return block
 }
@@ -351,13 +351,14 @@ func patchCheckpointMapForEncryption(f *os.File) error {
 
 // writeCPMEntry writes one 40-byte checkpoint_mapping_t at slot index.
 // CPM entry layout (matches existing writeCheckpointMapping in format.go):
-//   +0   uint32 cpm_type
-//   +4   uint32 cpm_subtype
-//   +8   uint32 cpm_size  (block size)
-//   +12  uint32 cpm_pad
-//   +16  uint64 cpm_fs_oid (0 for container-level)
-//   +24  uint64 cpm_oid
-//   +32  uint64 cpm_paddr
+//
+//	+0   uint32 cpm_type
+//	+4   uint32 cpm_subtype
+//	+8   uint32 cpm_size  (block size)
+//	+12  uint32 cpm_pad
+//	+16  uint64 cpm_fs_oid (0 for container-level)
+//	+24  uint64 cpm_oid
+//	+32  uint64 cpm_paddr
 func writeCPMEntry(cpm []byte, slot int, typ, subtype uint32, oid, paddr uint64) {
 	off := 40 + slot*40
 	binary.LittleEndian.PutUint32(cpm[off:off+4], typ)
@@ -433,7 +434,7 @@ func FormatContainerEncryptedGPT(path string, totalSize int64, volumeLabel strin
 	if totalSize%gptSectorSize != 0 {
 		return fmt.Errorf("apfs: format encrypted GPT: totalSize %d not multiple of %d", totalSize, gptSectorSize)
 	}
-	const gptHeadOverhead int64 = gptPartFirstLBA * gptSectorSize // 1 MiB
+	const gptHeadOverhead int64 = gptPartFirstLBA * gptSectorSize      // 1 MiB
 	const gptTailOverhead int64 = (1 + gptEntriesLBAs) * gptSectorSize // backup
 	apfsSize := totalSize - gptHeadOverhead - gptTailOverhead
 	apfsSize -= apfsSize % gptSectorSize

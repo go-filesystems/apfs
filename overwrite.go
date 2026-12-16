@@ -148,6 +148,12 @@ func (v *Volume) OverwriteFile(oid uint64, newData []byte) error {
 	if err := v.checkSnapshotGuard(); err != nil {
 		return err
 	}
+	// The inode must exist before anything is written: the grow path
+	// allocates blocks and extent records ahead of the inode update, so a
+	// missing inode would otherwise fail only after the image had changed.
+	if _, _, err := v.lookupFSTreeFirst(encodeInodeKey(oid)); err != nil {
+		return fmt.Errorf("apfs: OverwriteFile: lookup inode %d: %w", oid, err)
+	}
 	bs := v.physicalBlockSize()
 	rootPaddr, err := v.c.omapLookup(v.volOmap, v.apsb.rootTreeOID, v.xidLimit)
 	if err != nil {

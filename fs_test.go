@@ -139,12 +139,12 @@ func writeOmapBTreeLeaf(block []byte, entries []struct{ oid, paddr uint64 }) {
 	}
 	// btreeInfo trailer
 	bi := block[len(block)-btreeInfoSize:]
-	binary.LittleEndian.PutUint32(bi[0:4], 0x4)        // flags: BTREE_FIXED_KV_SIZE
-	binary.LittleEndian.PutUint32(bi[4:8], 4096)       // node_size
-	binary.LittleEndian.PutUint32(bi[8:12], 16)        // key_size
-	binary.LittleEndian.PutUint32(bi[12:16], 16)       // val_size
-	binary.LittleEndian.PutUint32(bi[16:20], 16)       // longest_key
-	binary.LittleEndian.PutUint32(bi[20:24], 16)       // longest_val
+	binary.LittleEndian.PutUint32(bi[0:4], 0x4)  // flags: BTREE_FIXED_KV_SIZE
+	binary.LittleEndian.PutUint32(bi[4:8], 4096) // node_size
+	binary.LittleEndian.PutUint32(bi[8:12], 16)  // key_size
+	binary.LittleEndian.PutUint32(bi[12:16], 16) // val_size
+	binary.LittleEndian.PutUint32(bi[16:20], 16) // longest_key
+	binary.LittleEndian.PutUint32(bi[20:24], 16) // longest_val
 	binary.LittleEndian.PutUint64(bi[24:32], uint64(len(entries)))
 	binary.LittleEndian.PutUint64(bi[32:40], 1)
 }
@@ -225,8 +225,8 @@ func TestOpenAndRead(t *testing.T) {
 	writeNXSB(img.blocks[0], 1, []uint64{100})
 	writeOMAP(img.blocks[1], 2)
 	writeOmapBTreeLeaf(img.blocks[2], []struct{ oid, paddr uint64 }{
-		{oid: 100, paddr: 3},  // APSB
-		{oid: 200, paddr: 6},  // FS-tree root (virtual oid)
+		{oid: 100, paddr: 3}, // APSB
+		{oid: 200, paddr: 6}, // FS-tree root (virtual oid)
 	})
 	writeAPSB(img.blocks[3], 100, 4, 200, "TestVol")
 	writeOMAP(img.blocks[4], 5)

@@ -29,13 +29,13 @@ import (
 // /tmp/appleref/ref.dmg, which the operator builds via the manual
 // procedure documented in COMPAT_MANUAL.sh:
 //
-//   hdiutil create -size 16m -fs APFS -volname EncProbe \
-//       /tmp/appleref/ref.dmg
-//   hdiutil attach /tmp/appleref/ref.dmg
-//   sudo diskutil apfs encryptVolume /Volumes/EncProbe \
-//       -user disk -passphrase apfsfde-probe-password
-//   # wait for "FileVault: Yes (Unlocked)" in `diskutil apfs list`
-//   hdiutil detach /Volumes/EncProbe -force
+//	hdiutil create -size 16m -fs APFS -volname EncProbe \
+//	    /tmp/appleref/ref.dmg
+//	hdiutil attach /tmp/appleref/ref.dmg
+//	sudo diskutil apfs encryptVolume /Volumes/EncProbe \
+//	    -user disk -passphrase apfsfde-probe-password
+//	# wait for "FileVault: Yes (Unlocked)" in `diskutil apfs list`
+//	hdiutil detach /Volumes/EncProbe -force
 //
 // When that file is present the test reads it without writing anything,
 // dumps the NX SB + keylocker, and verifies the keybag decrypts to a
@@ -44,31 +44,31 @@ import (
 // What the recipe is (validated against Apple's macOS 14+ apfs.kext on
 // 2026-05-09):
 //
-//   • nx_keylocker is at NX SB offset 1296 (struct apfs_prange =
+//   - nx_keylocker is at NX SB offset 1296 (struct apfs_prange =
 //     uint64 paddr + uint64 block_count). NOT at offset 64-72 (which is
 //     nx_incompatible_features).
-//   • nx_flags has bit 0x4 (NX_CRYPTO_SW) set on encrypted containers.
-//   • nx_incompatible_features is 0x2 (VERSION2), NOT 0x1 (VERSION1).
-//   • The container keybag block carries a real 32-byte obj_phys
+//   - nx_flags has bit 0x4 (NX_CRYPTO_SW) set on encrypted containers.
+//   - nx_incompatible_features is 0x2 (VERSION2), NOT 0x1 (VERSION1).
+//   - The container keybag block carries a real 32-byte obj_phys
 //     header, then 16-byte apfs_kb_locker (version=2, nkeys, nbytes,
 //     8-byte padding), then entries.
-//   • obj_phys.type at offset +24 is 0x6b657973 ("syek" little-endian =
+//   - obj_phys.type at offset +24 is 0x6b657973 ("syek" little-endian =
 //     APFS_OBJECT_TYPE_MEDIA_KEYBAG).
-//   • The container keybag is AES-XTS-128 encrypted at rest. Key =
+//   - The container keybag is AES-XTS-128 encrypted at rest. Key =
 //     container UUID concatenated with itself (16+16 = 32 bytes). The
 //     XTS sector size is 512 bytes (NOT the 4096-byte block size); each
 //     4096-byte block is decrypted as 8 sub-sectors with tweak
 //     = paddr*8 + sector_index_within_block.
-//   • Keybag entries are aligned to 16 bytes (NOT 8 — apfs-fuse's
+//   - Keybag entries are aligned to 16 bytes (NOT 8 — apfs-fuse's
 //     next_entry rounds up size to 0x10). The 24-byte header
 //     (uuid + tag + keylen + 4-byte pad) plus keylen bytes of data is
 //     followed by zero-pad up to the next 16-byte boundary.
-//   • Container keybag for a freshly-encrypted volume contains exactly
+//   - Container keybag for a freshly-encrypted volume contains exactly
 //     two entries, both keyed on the *volume* UUID:
-//       tag=3 (KB_TAG_VOLUME_UNLOCK_RECORDS), keylen=16,
-//             data = apfs_prange{paddr=volume_kb, block_count=1}
-//       tag=2 (KB_TAG_VOLUME_KEY), keylen=124, data = wrapped VEK blob
-//   • The volume keybag (referenced via tag=3 above) is encrypted with
+//     tag=3 (KB_TAG_VOLUME_UNLOCK_RECORDS), keylen=16,
+//     data = apfs_prange{paddr=volume_kb, block_count=1}
+//     tag=2 (KB_TAG_VOLUME_KEY), keylen=124, data = wrapped VEK blob
+//   - The volume keybag (referenced via tag=3 above) is encrypted with
 //     the VEK (which we don't have here — proving that decryption is
 //     end-to-end correct).
 func TestProbe_AppleEncryptedKeybag(t *testing.T) {

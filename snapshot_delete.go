@@ -86,7 +86,10 @@ func (v *Volume) DeleteSnapshot(name string) error {
 	// 6. If the deleted snapshot was the most-recent, recompute
 	//    om_most_recent_snap from the surviving records.
 	if v.volOmap != nil && v.volOmap.mostRecentXID == snapXID {
-		newMax := v.findMaxRemainingSnapXID()
+		newMax, err := v.findMaxRemainingSnapXID()
+		if err != nil {
+			return fmt.Errorf("apfs: DeleteSnapshot: scan remaining snapshots: %w", err)
+		}
 		if err := v.rewindVolumeOMAPMostRecentSnap(newMax); err != nil {
 			return fmt.Errorf("apfs: DeleteSnapshot: rewind om_most_recent_snap: %w", err)
 		}
@@ -133,13 +136,16 @@ func (v *Volume) findSnapshotByName(name string) (uint64, uint64, error) {
 // findMaxRemainingSnapXID returns the largest J_SNAP_META xid still
 // in the snap-meta tree, or 0 when none remain. Called after a
 // DeleteSnapshot that may have removed the most-recent snapshot.
-func (v *Volume) findMaxRemainingSnapXID() uint64 {
+func (v *Volume) findMaxRemainingSnapXID() (uint64, error) {
 	root, info, err := v.openSnapMetaTree()
-	if err != nil || root == nil {
-		return 0
+	if err != nil {
+		return 0, err
+	}
+	if root == nil {
+		return 0, nil
 	}
 	var max uint64
-	_ = v.traverseBTreeWithOmap(root, info, func(k, val []byte) error {
+	if err := v.traverseBTreeWithOmap(root, info, func(k, val []byte) error {
 		_, typ, herr := jKeyHeader(k)
 		if herr != nil || typ != jTypeSnapMeta {
 			return nil
@@ -149,8 +155,10 @@ func (v *Volume) findMaxRemainingSnapXID() uint64 {
 			max = xid
 		}
 		return nil
-	})
-	return max
+	}); err != nil {
+		return 0, err
+	}
+	return max, nil
 }
 
 // removeSnapMetaRecords drops the given keys from the snap-meta

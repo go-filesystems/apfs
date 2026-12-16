@@ -160,11 +160,11 @@ const (
 // Object-type values from apfs-fuse DiskStruct.h (verified against the
 // Apple-produced reference container).
 const (
-	objTypeReaper                 uint16 = 0x0011
-	objTypeChunkInfoBlock         uint16 = 0x0007
-	objTypeSpacemanBitmap         uint16 = 0x0008
-	objTypeSpacemanFreeQueue      uint16 = 0x0009
-	objSubtypeSpacemanFreeQueue   uint32 = uint32(objTypeSpacemanFreeQueue)
+	objTypeReaper               uint16 = 0x0011
+	objTypeChunkInfoBlock       uint16 = 0x0007
+	objTypeSpacemanBitmap       uint16 = 0x0008
+	objTypeSpacemanFreeQueue    uint16 = 0x0009
+	objSubtypeSpacemanFreeQueue uint32 = uint32(objTypeSpacemanFreeQueue)
 )
 
 // Spaceman field offsets within spaceman_phys_t. Field offsets are
@@ -178,14 +178,14 @@ const (
 //
 // We match Apple's "versioned" layout exactly:
 //
-//   sm_version                = 1                                 (offset 0x150)
-//   sm_struct_size            = spacemanFixedSize = 2520          (offset 0x154)
-//   sm_ip_bm_xid_offset       = spacemanIPBitmapXIDOffset  = 2520
-//   sm_ip_bitmap_offset       = spacemanIPBitmapAddrOffset = 2528
-//   sm_ip_bm_free_next_offset = spacemanIPBmFreeNextOffset= 2536
-//   sm_dev[0].sm_addr_offset  = spacemanCIBAddrBaseOffset = 2568
-//   sm_dev[1].sm_addr_offset  = spacemanCIBAddrBaseOffset+8       (Apple sets it even
-//                                                                  with no tier-2 device)
+//	sm_version                = 1                                 (offset 0x150)
+//	sm_struct_size            = spacemanFixedSize = 2520          (offset 0x154)
+//	sm_ip_bm_xid_offset       = spacemanIPBitmapXIDOffset  = 2520
+//	sm_ip_bitmap_offset       = spacemanIPBitmapAddrOffset = 2528
+//	sm_ip_bm_free_next_offset = spacemanIPBmFreeNextOffset= 2536
+//	sm_dev[0].sm_addr_offset  = spacemanCIBAddrBaseOffset = 2568
+//	sm_dev[1].sm_addr_offset  = spacemanCIBAddrBaseOffset+8       (Apple sets it even
+//	                                                               with no tier-2 device)
 //
 // `mkapfs` overlaps the IP arrays inside sm_datazone (offsets 336/344/
 // 352/384) and leaves sm_version=0 — that's a separate "non-versioned"
@@ -193,17 +193,17 @@ const (
 // `_DMAPFSSizeStateForContainerReference` path returns -69620 against
 // sm_flags=0 / sm_version=0 spacemen).
 const (
-	spacemanFreeQueueSize  = 40 // spaceman_free_queue_t bytes
-	spacemanDeviceSize     = 48 // spaceman_device_t bytes
-	spacemanFQOffset       = 200 // start of sm_fq[0]
+	spacemanFreeQueueSize = 40  // spaceman_free_queue_t bytes
+	spacemanDeviceSize    = 48  // spaceman_device_t bytes
+	spacemanFQOffset      = 200 // start of sm_fq[0]
 
 	// Fixed-header size: the spaceman struct ends here and the variable-
 	// length IP arrays + cib_addr lists begin. Apple's value is 2520.
-	spacemanFixedSize             = 2520
-	spacemanIPBitmapXIDOffset     = spacemanFixedSize         // = 2520
-	spacemanIPBitmapAddrOffset    = spacemanFixedSize + 8     // = 2528
-	spacemanIPBmFreeNextOffset    = spacemanFixedSize + 16    // = 2536
-	spacemanCIBAddrBaseOffset     = spacemanFixedSize + 48    // = 2568
+	spacemanFixedSize          = 2520
+	spacemanIPBitmapXIDOffset  = spacemanFixedSize      // = 2520
+	spacemanIPBitmapAddrOffset = spacemanFixedSize + 8  // = 2528
+	spacemanIPBmFreeNextOffset = spacemanFixedSize + 16 // = 2536
+	spacemanCIBAddrBaseOffset  = spacemanFixedSize + 48 // = 2568
 
 	// Versioned-spaceman fields.
 	spacemanVersionOffset    = 0x150
@@ -555,6 +555,7 @@ func encodeNXSuperblock(block []byte, totalBlocks uint64, forXID uint64) {
 //	+16   oid_t  cpm_fs_oid   (0 for container-level objects)
 //	+24   oid_t  cpm_oid      (the ephemeral object's virtual oid)
 //	+32   oid_t  cpm_paddr    (the data-area block holding the object)
+//
 // Data-area block addresses for ephemeral objects across BOTH
 // checkpoints. Apple's newfs_apfs uses SPACEMAN-first ordering (mkapfs
 // uses REAPER-first); we follow Apple here since fsck_apfs is the
@@ -679,8 +680,8 @@ func encodeReaper(block []byte, xid uint64) {
 	encodeObjHeader(block, defaultReaperOID, xid, objTypeReaper, 0, objStorageEphemeral)
 	const apfsNRBhmFlag uint32 = 0x00000001
 	const reaperFixedSize = 112
-	binary.LittleEndian.PutUint64(block[32:40], 1)                                     // nr_next_reap_id
-	binary.LittleEndian.PutUint32(block[64:68], apfsNRBhmFlag)                         // nr_flags
+	binary.LittleEndian.PutUint64(block[32:40], 1)                                    // nr_next_reap_id
+	binary.LittleEndian.PutUint32(block[64:68], apfsNRBhmFlag)                        // nr_flags
 	binary.LittleEndian.PutUint32(block[108:112], uint32(len(block)-reaperFixedSize)) // nr_state_buffer_size
 }
 
@@ -839,6 +840,7 @@ func encodeAllocationBitmap(block []byte, totalBlocks uint64) {
 //   - Block 0 of the IP holds the chunk-info bitmap (used).
 //   - Block 1 of the IP holds the chunk-info-block (used).
 //   - Remaining IP blocks (2..5) are free.
+//
 // Remaining bitmap slots (1..15) are zero blocks (allocated lazily as
 // future transactions consume them).
 func encodeIPBitmap(block []byte) {
@@ -869,12 +871,12 @@ func encodeOMAPPhys(block []byte, ownPaddr, treeBlock uint64, isContainer bool) 
 	if isContainer {
 		omFlags = omapManuallyManaged
 	}
-	binary.LittleEndian.PutUint32(block[off:off+4], omFlags)              // om_flags
-	binary.LittleEndian.PutUint32(block[off+4:off+8], 0)                  // om_snap_count
-	binary.LittleEndian.PutUint32(block[off+8:off+12], omapTreeType)      // om_tree_type
-	binary.LittleEndian.PutUint32(block[off+12:off+16], omapTreeType)     // om_snap_tree_type
-	binary.LittleEndian.PutUint64(block[off+16:off+24], treeBlock) // om_tree_oid
-	binary.LittleEndian.PutUint64(block[off+24:off+32], 0)         // om_snapshot_tree_oid
+	binary.LittleEndian.PutUint32(block[off:off+4], omFlags)          // om_flags
+	binary.LittleEndian.PutUint32(block[off+4:off+8], 0)              // om_snap_count
+	binary.LittleEndian.PutUint32(block[off+8:off+12], omapTreeType)  // om_tree_type
+	binary.LittleEndian.PutUint32(block[off+12:off+16], omapTreeType) // om_snap_tree_type
+	binary.LittleEndian.PutUint64(block[off+16:off+24], treeBlock)    // om_tree_oid
+	binary.LittleEndian.PutUint64(block[off+24:off+32], 0)            // om_snapshot_tree_oid
 	// om_most_recent_snap = largest snapshot xid in this OMAP. With no
 	// snapshots, fsck_apfs requires this to be 0; "om_most_recent_snap
 	// (X) is not equal to the largest snapshot xid (0)" otherwise.
@@ -899,19 +901,19 @@ func encodeOMAPLeaf(block []byte, ownPaddr uint64, entries []omapEntry) {
 	binary.LittleEndian.PutUint16(block[off:off+2], flags)
 	binary.LittleEndian.PutUint16(block[off+2:off+4], 0) // btn_level = 0
 	binary.LittleEndian.PutUint32(block[off+4:off+8], uint32(len(entries)))
-	const omapTOCLen uint16 = 448 // mkapfs min_table_size(OMAP) = 112 * 4
-	binary.LittleEndian.PutUint16(block[off+8:off+10], 0)         // table_space.off
+	const omapTOCLen uint16 = 448                                   // mkapfs min_table_size(OMAP) = 112 * 4
+	binary.LittleEndian.PutUint16(block[off+8:off+10], 0)           // table_space.off
 	binary.LittleEndian.PutUint16(block[off+10:off+12], omapTOCLen) // table_space.len
 	keyLen := uint16(len(entries) * 16)
 	valLen := uint16(len(entries) * 16)
 	const headLen = 56
-	freeLen := uint16(len(block)-headLen-int(omapTOCLen)-int(keyLen)-int(valLen)-btreeInfoSize)
-	binary.LittleEndian.PutUint16(block[off+12:off+14], keyLen)        // free_space.off
-	binary.LittleEndian.PutUint16(block[off+14:off+16], freeLen)       // free_space.len
-	binary.LittleEndian.PutUint16(block[off+16:off+18], btoffInvalid)  // key_free_list.off
-	binary.LittleEndian.PutUint16(block[off+18:off+20], 0)             // key_free_list.len
-	binary.LittleEndian.PutUint16(block[off+20:off+22], btoffInvalid)  // val_free_list.off
-	binary.LittleEndian.PutUint16(block[off+22:off+24], 0)             // val_free_list.len
+	freeLen := uint16(len(block) - headLen - int(omapTOCLen) - int(keyLen) - int(valLen) - btreeInfoSize)
+	binary.LittleEndian.PutUint16(block[off+12:off+14], keyLen)       // free_space.off
+	binary.LittleEndian.PutUint16(block[off+14:off+16], freeLen)      // free_space.len
+	binary.LittleEndian.PutUint16(block[off+16:off+18], btoffInvalid) // key_free_list.off
+	binary.LittleEndian.PutUint16(block[off+18:off+20], 0)            // key_free_list.len
+	binary.LittleEndian.PutUint16(block[off+20:off+22], btoffInvalid) // val_free_list.off
+	binary.LittleEndian.PutUint16(block[off+22:off+24], 0)            // val_free_list.len
 	dataStart := off + btreeNodeHeaderSize
 	tocOff := dataStart
 	keyArea := dataStart + int(omapTOCLen)
@@ -978,7 +980,7 @@ func encodeOMAPLeaf(block []byte, ownPaddr uint64, entries []omapEntry) {
 func encodeAPSB(block []byte, label string) {
 	// APSB has a virtual oid (resolved through the container OMAP).
 	encodeObjHeader(block, defaultAPSBOID, defaultFormatXID, objTypeAPFSVolume, 0, objStorageVirtual)
-	copy(block[0x20:0x24], apsbMagicASCII) // apfs_magic = "APSB"
+	copy(block[0x20:0x24], apsbMagicASCII)             // apfs_magic = "APSB"
 	binary.LittleEndian.PutUint32(block[0x24:0x28], 0) // apfs_fs_index = 0
 	// apfs_features (offset 0x28) = APFS_FEATURE_HARDLINK_MAP_RECORDS
 	// (bit 1 — Apple's apfs.kext sets this on every newfs_apfs output).
@@ -1007,7 +1009,7 @@ func encodeAPSB(block []byte, label string) {
 	//   +0x70  key_revision     = 1
 	//   +0x72  padding          (2 bytes)
 	const (
-		wmcsMajorVersion     uint16 = 5
+		wmcsMajorVersion uint16 = 5
 		// APFS_PROTECTION_CLASS_F = 6 (no protection, non-persistent key).
 		// fsck_apfs rejects values outside the documented enum (e.g. 15
 		// triggers "invalid default_protection_class (15)").
@@ -1023,15 +1025,15 @@ func encodeAPSB(block []byte, label string) {
 	binary.LittleEndian.PutUint32(block[0x6C:0x70], 0x19440850)
 	binary.LittleEndian.PutUint16(block[0x70:0x72], wmcsKeyRevision)
 	// Tree-type triple at +0x74:
-	const rootTreeType uint32 = objStorageVirtual | uint32(objTypeBTree)  // 0x00000002
+	const rootTreeType uint32 = objStorageVirtual | uint32(objTypeBTree)    // 0x00000002
 	const extRefTreeType uint32 = objStoragePhysical | uint32(objTypeBTree) // 0x40000002
 	const snapMetaTreeType uint32 = objStoragePhysical | uint32(objTypeBTree)
 	binary.LittleEndian.PutUint32(block[0x74:0x78], rootTreeType)
 	binary.LittleEndian.PutUint32(block[0x78:0x7C], extRefTreeType)
 	binary.LittleEndian.PutUint32(block[0x7C:0x80], snapMetaTreeType)
-	binary.LittleEndian.PutUint64(block[0x80:0x88], formatVolumeOmapBlock)    // apfs_omap_oid (PHYSICAL → paddr)
-	binary.LittleEndian.PutUint64(block[0x88:0x90], defaultFSTreeRootOID)    // apfs_root_tree_oid (VIRTUAL → oid)
-	binary.LittleEndian.PutUint64(block[0x90:0x98], formatExtentRefTreeBlock) // apfs_extentref_tree_oid (PHYSICAL → paddr)
+	binary.LittleEndian.PutUint64(block[0x80:0x88], formatVolumeOmapBlock)       // apfs_omap_oid (PHYSICAL → paddr)
+	binary.LittleEndian.PutUint64(block[0x88:0x90], defaultFSTreeRootOID)        // apfs_root_tree_oid (VIRTUAL → oid)
+	binary.LittleEndian.PutUint64(block[0x90:0x98], formatExtentRefTreeBlock)    // apfs_extentref_tree_oid (PHYSICAL → paddr)
 	binary.LittleEndian.PutUint64(block[0x98:0xA0], formatSnapMetaTreeRootBlock) // apfs_snap_meta_tree_oid (PHYSICAL → paddr)
 	// apfs_revert_to_xid / apfs_revert_to_sblock_oid (0xA0..0xB0): zero.
 	// apfs_next_obj_id (0xB0..0xB8): start fresh inode numbering above
@@ -1082,14 +1084,14 @@ func encodeAPSB(block []byte, label string) {
 	//     when set to 0x40000002 instead of 0x02).
 	const physicalBTree uint32 = objStoragePhysical | uint32(objTypeBTree) // 0x40000002
 	const bareBTree uint32 = uint32(objTypeBTree)                          // 0x00000002
-	binary.LittleEndian.PutUint32(block[0x410:0x414], physicalBTree)        // apfs_fext_tree_type
-	binary.LittleEndian.PutUint32(block[0x414:0x418], physicalBTree)        // reserved_type
-	binary.LittleEndian.PutUint64(block[0x420:0x428], defaultFormatXID)     // apfs_doc_id_index_xid
-	binary.LittleEndian.PutUint32(block[0x428:0x42C], 0x10)                 // apfs_doc_id_index_flags
-	binary.LittleEndian.PutUint32(block[0x42C:0x430], bareBTree)            // apfs_doc_id_tree_type
-	binary.LittleEndian.PutUint32(block[0x450:0x454], bareBTree)            // apfs_sec_root_tree_type
-	binary.LittleEndian.PutUint32(block[0x460:0x464], bareBTree)            // (reserved-tree-type 1)
-	binary.LittleEndian.PutUint32(block[0x468:0x46C], 0xC)                  // (reserved-tree-type 2 / flags)
+	binary.LittleEndian.PutUint32(block[0x410:0x414], physicalBTree)       // apfs_fext_tree_type
+	binary.LittleEndian.PutUint32(block[0x414:0x418], physicalBTree)       // reserved_type
+	binary.LittleEndian.PutUint64(block[0x420:0x428], defaultFormatXID)    // apfs_doc_id_index_xid
+	binary.LittleEndian.PutUint32(block[0x428:0x42C], 0x10)                // apfs_doc_id_index_flags
+	binary.LittleEndian.PutUint32(block[0x42C:0x430], bareBTree)           // apfs_doc_id_tree_type
+	binary.LittleEndian.PutUint32(block[0x450:0x454], bareBTree)           // apfs_sec_root_tree_type
+	binary.LittleEndian.PutUint32(block[0x460:0x464], bareBTree)           // (reserved-tree-type 1)
+	binary.LittleEndian.PutUint32(block[0x468:0x46C], 0xC)                 // (reserved-tree-type 2 / flags)
 	// apfs_volname (0x2C0..0x3C0): 256 bytes, NUL-padded.
 	if label != "" {
 		const volNameOff = 0x2C0
@@ -1137,7 +1139,7 @@ func encodeEmptyPhysicalBTree(block []byte, ownPaddr uint64, subtype uint16) {
 	binary.LittleEndian.PutUint16(block[off:off+2], flags)
 	binary.LittleEndian.PutUint16(block[off+2:off+4], 0) // btn_level = 0
 	binary.LittleEndian.PutUint32(block[off+4:off+8], 0) // btn_nkeys = 0
-	const physTreeTOCLen uint16 = 8 * 8 // BTREE_TOC_ENTRY_MAX_UNUSED * sizeof(kvloc)
+	const physTreeTOCLen uint16 = 8 * 8                  // BTREE_TOC_ENTRY_MAX_UNUSED * sizeof(kvloc)
 	const headLen = 56
 	freeLen := uint16(len(block) - headLen - int(physTreeTOCLen) - btreeInfoSize)
 	binary.LittleEndian.PutUint16(block[off+8:off+10], 0)               // table_space.off

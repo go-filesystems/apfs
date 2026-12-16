@@ -185,18 +185,18 @@ func emitOMAPSnapshotTreeLeaf(ownPaddr, xid, snapXID uint64, blockSize int) []by
 	// Pre-allocate TOC space sufficient for ~80 entries (mkapfs's
 	// min_table_size for fixed-shape OMAP-style trees is 4 bytes per
 	// kvoff + a margin). Match the regular OMAP's pattern.
-	const tocLen uint16 = 8 * 4 // 8 entries * 4-byte kvoff
-	binary.LittleEndian.PutUint16(block[off+8:off+10], 0)         // table_space.off
-	binary.LittleEndian.PutUint16(block[off+10:off+12], tocLen)   // table_space.len
+	const tocLen uint16 = 8 * 4                                 // 8 entries * 4-byte kvoff
+	binary.LittleEndian.PutUint16(block[off+8:off+10], 0)       // table_space.off
+	binary.LittleEndian.PutUint16(block[off+10:off+12], tocLen) // table_space.len
 	const keyLen = uint16(8)
 	const valLen = uint16(16)
 	const headLen = 56
 	freeLen := uint16(blockSize - headLen - int(tocLen) - int(keyLen) - int(valLen) - btreeInfoSize)
-	binary.LittleEndian.PutUint16(block[off+12:off+14], keyLen)        // free_space.off
+	binary.LittleEndian.PutUint16(block[off+12:off+14], keyLen) // free_space.off
 	binary.LittleEndian.PutUint16(block[off+14:off+16], freeLen)
-	binary.LittleEndian.PutUint16(block[off+16:off+18], btoffInvalid)  // key_free_list.off
+	binary.LittleEndian.PutUint16(block[off+16:off+18], btoffInvalid) // key_free_list.off
 	binary.LittleEndian.PutUint16(block[off+18:off+20], 0)
-	binary.LittleEndian.PutUint16(block[off+20:off+22], btoffInvalid)  // val_free_list.off
+	binary.LittleEndian.PutUint16(block[off+20:off+22], btoffInvalid) // val_free_list.off
 	binary.LittleEndian.PutUint16(block[off+22:off+24], 0)
 	dataStart := off + btreeNodeHeaderSize
 	tocOff := dataStart

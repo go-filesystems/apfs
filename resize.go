@@ -348,4 +348,3 @@ func highestAllocatedBlock(bitmap []byte, chunkBlocks uint64) (uint64, bool) {
 	}
 	return 0, false
 }
-
