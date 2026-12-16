@@ -374,7 +374,16 @@ func (c *Container) refreshAPSBNextObjID(bs uint64) error {
 				return fmt.Errorf("apfs: commit: scan FS-tree: %w", terr)
 			}
 		}
+		if highest == ^uint64(0) {
+			return ErrObjectIDSpace
+		}
 		next := highest + 1
+		// The counter only ever moves up: an allocation that left no
+		// inode behind (a deleted file, an xattr stream) still consumed
+		// its id, and the allocator persisted that in the APSB.
+		if stored := binary.LittleEndian.Uint64(apsbBlock[0xB0:0xB8]); stored > next {
+			next = stored
+		}
 		writeBuf := make([]byte, len(apsbBlock))
 		copy(writeBuf, apsbBlock)
 		binary.LittleEndian.PutUint64(writeBuf[0xB0:0xB8], next)

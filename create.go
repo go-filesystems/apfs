@@ -35,6 +35,7 @@ import (
 	"errors"
 	"fmt"
 	"hash/crc32"
+	"math"
 	"os"
 	"time"
 )
@@ -1408,28 +1409,87 @@ func (c *Container) locateChunkZero() (*chunkZeroLocation, error) {
 // oids start at 1000 to leave a clean range below for the synthetic
 // "root" oid (1) that our writers use as the directory parent for
 // freshly-created files.
+//
+// Every file-system object id (inode, sibling id, xattr-stream id) is drawn
+// here, and the allocation advances apfs_next_obj_id in the volume
+// superblock (APSB +0xB0) in place before the id is returned: the counter
+// is the source of truth, so it is already on disk when the image is closed
+// without a Commit and when it is reopened (Apple File System Reference,
+// apfs_superblock_t.apfs_next_obj_id: "the next identifier to be assigned to
+// a file-system object"). The in-use scan below is only a floor, so an image
+// written by an older version, whose counter lagged its ids, is healed.
+//
+// A counter of 0, or one so large that handing out an id would wrap it,
+// is refused with ErrObjectIDSpace: an id is never reused or wrapped.
 func (v *Volume) nextInodeOID() (uint64, error) {
-	if v.scannedNextOID {
-		v.allocOIDCursor++
-		return v.allocOIDCursor, nil
-	}
-	highest := uint64(999) // so the first allocation is 1000
-	if err := v.traverseFSTree(func(k, val []byte) error {
-		oid, typ, jerr := jKeyHeader(k)
-		if jerr != nil || typ != jTypeInode {
+	if !v.scannedNextOID {
+		highest := uint64(999) // so the first allocation is 1000
+		if err := v.traverseFSTree(func(k, val []byte) error {
+			oid, typ, jerr := jKeyHeader(k)
+			if jerr != nil || typ != jTypeInode {
+				return nil
+			}
+			if oid > highest {
+				highest = oid
+			}
 			return nil
+		}); err != nil {
+			return 0, err
 		}
-		if oid > highest {
-			highest = oid
-		}
-		return nil
-	}); err != nil {
-		return 0, err
+		v.allocOIDCursor = highest
+		v.scannedNextOID = true
 	}
-	v.allocOIDCursor = highest + 1
-	v.scannedNextOID = true
-	return v.allocOIDCursor, nil
+	if v.allocOIDCursor == math.MaxUint64 {
+		return 0, ErrObjectIDSpace
+	}
+	next := v.allocOIDCursor + 1
+
+	// The persisted counter, when this volume has an APSB on a writable
+	// container, may be ahead of the in-memory cursor (another handle on
+	// the same volume allocated, or the image was reopened).
+	var apsbPaddr uint64
+	var apsbBlock []byte
+	persist := v.apsbOID != 0 && v.c.w != nil
+	if persist {
+		var err error
+		if apsbPaddr, err = v.c.omapLookup(v.c.containerOmap, v.apsbOID, ^uint64(0)); err != nil {
+			return 0, fmt.Errorf("apfs: next object id: lookup APSB: %w", err)
+		}
+		if apsbBlock, err = v.c.readBlock(apsbPaddr); err != nil {
+			return 0, fmt.Errorf("apfs: next object id: read APSB at paddr %d: %w", apsbPaddr, err)
+		}
+		if len(apsbBlock) < apsbNextObjIDOff+8 {
+			return 0, fmt.Errorf("apfs: next object id: APSB block too short")
+		}
+		stored := binary.LittleEndian.Uint64(apsbBlock[apsbNextObjIDOff : apsbNextObjIDOff+8])
+		if stored == 0 {
+			return 0, fmt.Errorf("%w: apfs_next_obj_id is 0", ErrObjectIDSpace)
+		}
+		if stored > next {
+			next = stored
+		}
+	}
+	if next == math.MaxUint64 {
+		return 0, ErrObjectIDSpace
+	}
+	if persist {
+		binary.LittleEndian.PutUint64(apsbBlock[apsbNextObjIDOff:apsbNextObjIDOff+8], next+1)
+		sealBlock(apsbBlock)
+		if _, err := v.c.w.WriteAt(apsbBlock, int64(apsbPaddr*v.physicalBlockSize())); err != nil {
+			return 0, fmt.Errorf("apfs: next object id: write APSB at paddr %d: %w", apsbPaddr, err)
+		}
+	}
+	v.allocOIDCursor = next
+	return next, nil
 }
+
+// apsbNextObjIDOff is the offset of apfs_next_obj_id in apfs_superblock_t.
+const apsbNextObjIDOff = 0xB0
+
+// ErrObjectIDSpace is returned when no file-system object id can be handed
+// out without reusing or wrapping one: apfs_next_obj_id is 0, or the id
+// space is exhausted.
+var ErrObjectIDSpace = errors.New("apfs: file-system object id space exhausted or counter invalid")
 
 // fsLeafKV is the (key, value) representation used while rebuilding a
 // leaf in-memory before re-emitting its bytes.
