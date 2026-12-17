@@ -104,7 +104,7 @@ jobs:
           APFS_REQUIRE_HDIUTIL: "1"
         run: |
           set -o pipefail
-          CGO_ENABLED=0 go test -tags darwin_compat -count=1 -v ./... > compat.log 2>&1 || { tail -n 80 compat.log; exit 1; }
+          CGO_ENABLED=0 go test -tags darwin_compat -count=1 -v ./... > compat.log 2>&1 || { grep -n -B12 -E '^--- FAIL|^panic' compat.log; exit 1; }
           echo "darwin_compat ran:     $(grep -c -E '^--- PASS: TestCompat' compat.log) TestCompat* passed"
           echo "darwin_compat all pass: $(grep -c -E '^--- PASS' compat.log)"
           echo "darwin_compat skipped: $(grep -c -E '^--- SKIP' compat.log)"
