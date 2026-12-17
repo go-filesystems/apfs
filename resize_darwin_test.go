@@ -76,7 +76,7 @@ func TestGrowShrinkThenFsckApfs(t *testing.T) {
 	if err != nil {
 		t.Fatalf("hdiutil attach: %v\n%s", err, out)
 	}
-	dev := strings.Fields(strings.TrimSpace(string(out)))[0]
+	dev := attachDevNode(t, out)
 	t.Cleanup(func() { exec.Command("hdiutil", "detach", "-force", dev).Run() })
 
 	fsckOut, fsckErr := exec.Command("fsck_apfs", "-n", dev).CombinedOutput()

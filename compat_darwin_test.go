@@ -38,8 +38,28 @@ import (
 func requireTool(t *testing.T, name string) {
 	t.Helper()
 	if _, err := exec.LookPath(name); err != nil {
+		if os.Getenv("APFS_REQUIRE_HDIUTIL") == "1" {
+			// CI sets this: a missing Apple tool is a broken runner, and a
+			// skip would look exactly like a pass.
+			t.Fatalf("compat: %s not on PATH and APFS_REQUIRE_HDIUTIL=1", name)
+		}
 		t.Skipf("compat: %s not on PATH; skipping", name)
 	}
+}
+
+// attachDevNode returns the first /dev/ node in `hdiutil attach` output.
+// Newer macOS releases print a "hdiutil: WARNING: ... is deprecated" line
+// before the device table (stderr is folded in by CombinedOutput), so the
+// first field of the first line is not the device.
+func attachDevNode(t *testing.T, out []byte) string {
+	t.Helper()
+	for _, line := range strings.Split(string(out), "\n") {
+		if f := strings.Fields(line); len(f) > 0 && strings.HasPrefix(f[0], "/dev/") {
+			return f[0]
+		}
+	}
+	t.Fatalf("hdiutil attach output named no /dev/ node:\n%s", out)
+	return ""
 }
 
 // parseHdiutilAttachContainer scans `hdiutil attach` output for the line
@@ -119,7 +139,7 @@ func hdiutilAttach(t *testing.T, path string) (mountpoint, dev string, cleanup f
 		"-readwrite",
 		path,
 	))
-	dev = strings.Fields(strings.Split(strings.TrimSpace(string(out)), "\n")[0])[0]
+	dev = attachDevNode(t, out)
 	cleanup = func() {
 		exec.Command("hdiutil", "detach", "-force", dev).Run()
 		os.RemoveAll(mp)
@@ -179,7 +199,7 @@ func hdiutilAttachEncrypted(t *testing.T, path, passphrase string) (string, stri
 	if err != nil {
 		t.Fatalf("hdiutil encrypted attach: %v\n%s", err, out)
 	}
-	dev := strings.Fields(strings.Split(strings.TrimSpace(string(out)), "\n")[0])[0]
+	dev := attachDevNode(t, out)
 	cleanup := func() {
 		exec.Command("hdiutil", "detach", "-force", dev).Run()
 		os.RemoveAll(mp)
@@ -201,7 +221,7 @@ func dmgRawSnapshot(t *testing.T, dmgPath string) string {
 		"-nomount", "-noverify", "-noautofsck",
 		dmgPath,
 	))
-	dev := strings.Fields(strings.Split(strings.TrimSpace(string(out)), "\n")[0])[0]
+	dev := attachDevNode(t, out)
 	t.Cleanup(func() { exec.Command("hdiutil", "detach", "-force", dev).Run() })
 	return readDeviceToFile(t, dev)
 }
@@ -222,7 +242,7 @@ func dmgEncryptedRawSnapshot(t *testing.T, dmgPath, passphrase string) string {
 	if err != nil {
 		t.Fatalf("hdiutil encrypted attach: %v\n%s", err, out)
 	}
-	dev := strings.Fields(strings.Split(strings.TrimSpace(string(out)), "\n")[0])[0]
+	dev := attachDevNode(t, out)
 	t.Cleanup(func() { exec.Command("hdiutil", "detach", "-force", dev).Run() })
 	return readDeviceToFile(t, dev)
 }
@@ -448,7 +468,7 @@ func TestCompatNative_FormatContainerFsckClean(t *testing.T) {
 	if err != nil {
 		t.Fatalf("compat N-2: hdiutil attach failed: %v\n%s", err, out)
 	}
-	dev := strings.Fields(strings.TrimSpace(string(out)))[0]
+	dev := attachDevNode(t, out)
 	t.Cleanup(func() { exec.Command("hdiutil", "detach", "-force", dev).Run() })
 	t.Logf("compat N-2: hdiutil attach succeeded (dev=%s).", dev)
 
@@ -494,7 +514,7 @@ func TestCompatNative_CommitFsckClean(t *testing.T) {
 	if err != nil {
 		t.Fatalf("hdiutil attach: %v\n%s", err, out)
 	}
-	dev := strings.Fields(strings.TrimSpace(string(out)))[0]
+	dev := attachDevNode(t, out)
 	t.Cleanup(func() { exec.Command("hdiutil", "detach", "-force", dev).Run() })
 
 	fsckOut, fsckErr := exec.Command("fsck_apfs", "-n", dev).CombinedOutput()
@@ -552,7 +572,7 @@ func TestCompatNative_CreateFileCommitFsckClean(t *testing.T) {
 	if err != nil {
 		t.Fatalf("hdiutil attach: %v\n%s", err, out)
 	}
-	dev := strings.Fields(strings.TrimSpace(string(out)))[0]
+	dev := attachDevNode(t, out)
 	t.Cleanup(func() { exec.Command("hdiutil", "detach", "-force", dev).Run() })
 
 	fsckOut, fsckErr := exec.Command("fsck_apfs", "-n", dev).CombinedOutput()
