@@ -326,8 +326,10 @@ func (c *Container) refreshAPSBNextObjID(bs uint64) error {
 						// A raw 64-bit field, not a masked j_key_t id: bound it
 						// before it reaches highest so the +1 below cannot wrap.
 						sibID := binary.LittleEndian.Uint64(k[8:16])
+						// Clamped to the mark, not refused here: the counter check
+						// below refuses highest+1 > mark with ErrObjectIDSpace.
 						if sibID > systemObjIDMark {
-							return fmt.Errorf("%w: J_SIBLING_LINK sibling id %#x is past SYSTEM_OBJ_ID_MARK", ErrObjectIDSpace, sibID)
+							sibID = systemObjIDMark
 						}
 						if sibID > highest {
 							highest = sibID
