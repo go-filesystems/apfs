@@ -96,20 +96,14 @@ jobs:
         run: CGO_ENABLED=0 go test ./...
       # The fsck_apfs / diskutil / hdiutil compatibility tests sit behind
       # `//go:build darwin && darwin_compat`, so the step above never compiled
-      # them. -v names each one in the log; the summary lines count ran vs
-      # skipped, and a skip because a tool is missing from PATH fails the step
-      # (requireTool in compat_darwin_test.go) instead of passing silently.
+      # them. -v names each one in the log (--- PASS / --- SKIP lines). With
+      # APFS_REQUIRE_HDIUTIL=1, requireTool (compat_darwin_test.go) fails a test
+      # whose Apple tool is missing from PATH instead of skipping it, so the
+      # step's exit status is the verdict.
       - name: Test, with the fsck_apfs compat tests (darwin_compat)
         env:
           APFS_REQUIRE_HDIUTIL: "1"
-        run: |
-          set -o pipefail
-          CGO_ENABLED=0 go test -tags darwin_compat -count=1 -v ./... > compat.log 2>&1 || { grep -n -B12 -E '^--- FAIL|^panic' compat.log; exit 1; }
-          echo "darwin_compat ran:     $(grep -c -E '^--- PASS: TestCompat' compat.log) TestCompat* passed"
-          echo "darwin_compat all pass: $(grep -c -E '^--- PASS' compat.log)"
-          echo "darwin_compat skipped: $(grep -c -E '^--- SKIP' compat.log)"
-          grep -E '^--- SKIP' compat.log || true
-          if grep -q 'not on PATH' compat.log; then echo "a compat tool is missing from PATH"; exit 1; fi
+        run: CGO_ENABLED=0 go test -tags darwin_compat -count=1 -v ./...
 
   # gated behind testing.Short() in the test sources. These jobs run
   # with `-test.short`, so they genuinely execute + pass the core

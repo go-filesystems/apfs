@@ -38,6 +38,11 @@ import (
 func requireTool(t *testing.T, name string) {
 	t.Helper()
 	if _, err := exec.LookPath(name); err != nil {
+		if os.Getenv("APFS_REQUIRE_HDIUTIL") == "1" {
+			// CI sets this: a missing Apple tool is a broken runner, and a
+			// skip would look exactly like a pass.
+			t.Fatalf("compat: %s not on PATH and APFS_REQUIRE_HDIUTIL=1", name)
+		}
 		t.Skipf("compat: %s not on PATH; skipping", name)
 	}
 }
