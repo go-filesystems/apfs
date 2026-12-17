@@ -78,6 +78,7 @@ type volumeUndo struct {
 	allocOID   uint64
 	volAllocOI uint64
 	scanned    bool
+	scannedOID bool
 }
 
 // beginUndo installs a journalling writer on the container. The caller holds
@@ -96,6 +97,7 @@ func (v *Volume) beginUndo() *volumeUndo {
 	u.allocOID = v.c.allocOIDCursor
 	u.volAllocOI = v.allocOIDCursor
 	u.scanned = v.scannedHighWater
+	u.scannedOID = v.scannedNextOID
 	v.c.w = u.uw
 	return u
 }
@@ -122,4 +124,5 @@ func (u *volumeUndo) finish(errp *error) {
 	v.c.allocOIDCursor = u.allocOID
 	v.allocOIDCursor = u.volAllocOI
 	v.scannedHighWater = u.scanned
+	v.scannedNextOID = u.scannedOID
 }

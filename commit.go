@@ -374,7 +374,19 @@ func (c *Container) refreshAPSBNextObjID(bs uint64) error {
 				return fmt.Errorf("apfs: commit: scan FS-tree: %w", terr)
 			}
 		}
+		// highest comes from j_key_t ids, which are 60 bits wide, so +1 cannot wrap.
 		next := highest + 1
+		// The counter only ever moves up: an allocation that left no
+		// inode behind (a deleted file, an xattr stream) still consumed
+		// its id, and the allocator persisted that in the APSB.
+		if stored := binary.LittleEndian.Uint64(apsbBlock[0xB0:0xB8]); stored > next {
+			next = stored
+		}
+		// The counter may equal SYSTEM_OBJ_ID_MARK (the last user id was
+		// handed out) but never exceed it: refuse, never mask.
+		if next > systemObjIDMark {
+			return fmt.Errorf("apfs: commit: %w: apfs_next_obj_id %#x is past SYSTEM_OBJ_ID_MARK", ErrObjectIDSpace, next)
+		}
 		writeBuf := make([]byte, len(apsbBlock))
 		copy(writeBuf, apsbBlock)
 		binary.LittleEndian.PutUint64(writeBuf[0xB0:0xB8], next)
