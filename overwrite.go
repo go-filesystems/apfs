@@ -42,6 +42,9 @@ import (
 // contains bytes past `newSize`: the documented invariant is
 // `alloced_size ≥ size`, not `alloced_size == size`.
 func (v *Volume) TruncateFile(oid uint64, newSize uint64) error {
+	if err := checkObjID("inode id", oid); err != nil {
+		return err
+	}
 	v.c.mu.Lock()
 	defer v.c.mu.Unlock()
 	if v.c.w == nil {
@@ -137,6 +140,9 @@ func (v *Volume) TruncateFile(oid uint64, newSize uint64) error {
 // Multi-extent files are supported on both the in-place and the grow
 // paths.
 func (v *Volume) OverwriteFile(oid uint64, newData []byte) error {
+	if err := checkObjID("inode id", oid); err != nil {
+		return err
+	}
 	v.c.mu.Lock()
 	defer v.c.mu.Unlock()
 	if v.c.w == nil {

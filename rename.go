@@ -39,6 +39,12 @@ import (
 // rename requires updating the corresponding J_SIBLING_LINK record's
 // stored (parent_id, name) and is left as follow-up work.
 func (v *Volume) Rename(oldParentOID uint64, oldName string, newParentOID uint64, newName string) (retErr error) {
+	if err := checkObjID("old parent id", oldParentOID); err != nil {
+		return err
+	}
+	if err := checkObjID("new parent id", newParentOID); err != nil {
+		return err
+	}
 	v.c.mu.Lock()
 	defer v.c.mu.Unlock()
 	if v.c.w == nil {

@@ -1,0 +1,289 @@
+package filesystem_apfs
+
+import (
+	"encoding/binary"
+	"errors"
+	"math"
+	"testing"
+)
+
+// Apple File System Reference, j_key_t (p.72): OBJ_ID_MASK 0x0fffffffffffffff,
+// OBJ_TYPE_SHIFT 60, SYSTEM_OBJ_ID_MARK 0x0fffffff00000000. A caller-supplied
+// id that does not fit below the mark would be OR-ed over the type nibble of
+// every key built from it.
+
+// badObjIDs are the boundary ids: the first reserved id, ids with a bit above
+// OBJ_ID_MASK (the type nibble), and the all-ones id.
+var badObjIDs = []uint64{
+	systemObjIDMark,
+	objIDMask,
+	1<<60 | 2,
+	1<<63 | 2,
+	math.MaxUint64,
+}
+
+// fsRecordCount counts the FS-tree records.
+func fsRecordCount(t *testing.T, v *Volume) int {
+	t.Helper()
+	n := 0
+	if err := v.traverseFSTree(func(k, val []byte) error { n++; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+// injectFSRecord upserts one raw record into the single-leaf FS-tree root.
+func injectFSRecord(t *testing.T, v *Volume, key, val []byte) {
+	t.Helper()
+	if !v.rootNode.IsLeaf() {
+		t.Fatal("fixture FS-tree root is not a leaf")
+	}
+	bs := v.physicalBlockSize()
+	rootPaddr, err := paddrOfRoot(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	xid := v.rootNode.hdr.xid
+	if xid == 0 {
+		xid = defaultFormatXID
+	}
+	existing, err := readAllLeafEntries(v.rootNode, v.rootInfo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	all := upsertEntry(append([]fsLeafKV(nil), existing...), key, val)
+	leaf, err := emitFSTreeLeafExplicit(all, int(bs), v.apsb.rootTreeOID, xid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := v.c.w.WriteAt(leaf, int64(rootPaddr*bs)); err != nil {
+		t.Fatal(err)
+	}
+	if err := v.reloadRoot(rootPaddr); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestEntryPointsRefuseOutOfRangeObjectIDs(t *testing.T) {
+	path := objIDFixture(t)
+	c, v := openObjIDVolume(t, path)
+	defer c.Close()
+	ino, err := v.CreateFile(2, "keep", []byte("data"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := v.CreateDirectory(2, "dir", 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	cases := []struct {
+		name string
+		call func(id uint64) error
+	}{
+		{"CreateFile", func(id uint64) error { _, e := v.CreateFile(id, "n", []byte("x")); return e }},
+		{"CreateFileMode", func(id uint64) error { _, e := v.CreateFileMode(id, "n", []byte("x"), 0o644); return e }},
+		{"CreateFileCompressed", func(id uint64) error { _, e := v.CreateFileCompressed(id, "n", []byte("x")); return e }},
+		{"CreateFileCompressedCodec", func(id uint64) error {
+			_, e := v.CreateFileCompressedCodec(id, "n", []byte("x"), CompressAuto)
+			return e
+		}},
+		{"CreateSymlink", func(id uint64) error { _, e := v.CreateSymlink(id, "n", "t"); return e }},
+		{"CreateDirectory", func(id uint64) error { _, e := v.CreateDirectory(id, "n", 0o755); return e }},
+		{"CreateSparseFile", func(id uint64) error { _, e := v.CreateSparseFile(id, "n", 4096); return e }},
+		{"CreateFifo", func(id uint64) error { _, e := v.CreateFifo(id, "n", 0o600); return e }},
+		{"CreateSocket", func(id uint64) error { _, e := v.CreateSocket(id, "n", 0o600); return e }},
+		{"CreateBlockDevice", func(id uint64) error { _, e := v.CreateBlockDevice(id, "n", 0o600, 1); return e }},
+		{"CreateCharDevice", func(id uint64) error { _, e := v.CreateCharDevice(id, "n", 0o600, 1); return e }},
+		{"SetXAttr", func(id uint64) error { return v.SetXAttr(id, "user.x", []byte("v")) }},
+		{"SetXAttrStream", func(id uint64) error { return v.SetXAttrStream(id, "user.big", []byte("v")) }},
+		{"CreateHardlink target", func(id uint64) error { return v.CreateHardlink(id, 2, "h") }},
+		{"CreateHardlink parent", func(id uint64) error { return v.CreateHardlink(ino, id, "h") }},
+		{"DeleteFile", func(id uint64) error { return v.DeleteFile(id, "keep") }},
+		{"DeleteDirectory", func(id uint64) error { return v.DeleteDirectory(id, "dir") }},
+		{"Rename old parent", func(id uint64) error { return v.Rename(id, "keep", 2, "z") }},
+		{"Rename new parent", func(id uint64) error { return v.Rename(2, "keep", id, "z") }},
+		{"TruncateFile", func(id uint64) error { return v.TruncateFile(id, 0) }},
+		{"OverwriteFile", func(id uint64) error { return v.OverwriteFile(id, []byte("x")) }},
+		{"WriteFile", func(id uint64) error { return v.WriteFile(Inode{ID: id}, []byte("x")) }},
+		{"WriteFileInPlace", func(id uint64) error { return v.WriteFileInPlace(Inode{ID: id}, []byte("x")) }},
+		{"LookupInodeRecord", func(id uint64) error { _, e := v.LookupInodeRecord(id); return e }},
+		{"LookupInodeRawValue", func(id uint64) error { _, e := v.LookupInodeRawValue(id); return e }},
+		{"FindInode", func(id uint64) error { _, e := v.FindInode(id); return e }},
+	}
+	for _, tc := range cases {
+		for _, id := range badObjIDs {
+			before := fsRecordCount(t, v)
+			err := tc.call(id)
+			if !errors.Is(err, ErrObjectID) {
+				t.Errorf("%s(%#x): err = %v, want ErrObjectID", tc.name, id, err)
+			}
+			if after := fsRecordCount(t, v); after != before {
+				t.Errorf("%s(%#x): FS-tree went from %d to %d records", tc.name, id, before, after)
+			}
+		}
+	}
+	if got := maxObjIDInUse(t, v); got >= systemObjIDMark {
+		t.Fatalf("an id %#x at or above SYSTEM_OBJ_ID_MARK was stored", got)
+	}
+}
+
+// The last user id and the ids just below the mark stay accepted: the bound
+// is exclusive at SYSTEM_OBJ_ID_MARK and no tighter.
+func TestEntryPointAcceptsHighestUserObjectID(t *testing.T) {
+	if err := checkObjID("x", systemObjIDMark-1); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkObjID("x", 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkObjID("x", systemObjIDMark); !errors.Is(err, ErrObjectID) {
+		t.Fatalf("mark: %v", err)
+	}
+}
+
+func TestObjKeyHeaderRefusesTypeNibbleOverlap(t *testing.T) {
+	if got := objKeyHeader(5, jTypeInode); got != 5|uint64(jTypeInode)<<60 {
+		t.Fatalf("header = %#x", got)
+	}
+	if got := objKeyHeader(objIDMask, jTypeInode); got != objIDMask|uint64(jTypeInode)<<60 {
+		t.Fatalf("max id header = %#x", got)
+	}
+	for _, id := range []uint64{1 << 60, 1<<60 | 2, math.MaxUint64} {
+		if got := objKeyHeader(id, jTypeInode); got != invalidObjKey {
+			t.Errorf("objKeyHeader(%#x) = %#x, want the invalid key", id, got)
+		}
+	}
+	// The encoders carry it through: no key is built under another type.
+	if k := encodeInodeKey(1<<60 | 2); binary.LittleEndian.Uint64(k) != invalidObjKey {
+		t.Errorf("encodeInodeKey(1<<60|2) = %x", k)
+	}
+	if k := encodeDrecKey(1<<62, "n"); binary.LittleEndian.Uint64(k) != invalidObjKey {
+		t.Errorf("encodeDrecKey = %x", k)
+	}
+	if k := encodeXattrKey(1<<63, "n"); binary.LittleEndian.Uint64(k) != invalidObjKey {
+		t.Errorf("encodeXattrKey = %x", k)
+	}
+	if k := encodeSibMapKey(1 << 61); binary.LittleEndian.Uint64(k) != invalidObjKey {
+		t.Errorf("encodeSibMapKey = %x", k)
+	}
+	if k := encodeSibLinkKey(1<<61, 3); binary.LittleEndian.Uint64(k) != invalidObjKey {
+		t.Errorf("encodeSibLinkKey = %x", k)
+	}
+	if k := encodeFileExtentKey(1<<61, 0); binary.LittleEndian.Uint64(k) != invalidObjKey {
+		t.Errorf("encodeFileExtentKey = %x", k)
+	}
+	if k := encodeDStreamIDKey(1 << 61); binary.LittleEndian.Uint64(k) != invalidObjKey {
+		t.Errorf("encodeDStreamIDKey = %x", k)
+	}
+}
+
+// A crafted SIB_LINK record whose sibling id is MaxUint64 must not wrap the
+// recomputed apfs_next_obj_id to 0 at commit.
+func TestCommitRefusesCraftedSiblingIDs(t *testing.T) {
+	for _, sib := range []uint64{math.MaxUint64, 1 << 60, systemObjIDMark + 1} {
+		path := objIDFixture(t)
+		c, v := openObjIDVolume(t, path)
+		ino, err := v.CreateFile(2, "a", []byte("x"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		injectFSRecord(t, v, encodeSibLinkKey(ino, sib), encodeSibLinkValue(2, "a"))
+		err = c.Commit()
+		if !errors.Is(err, ErrObjectIDSpace) {
+			t.Errorf("sibling id %#x: Commit err = %v, want ErrObjectIDSpace", sib, err)
+		}
+		if stored := storedNextObjID(t, v); stored == 0 || stored > systemObjIDMark {
+			t.Errorf("sibling id %#x: stored apfs_next_obj_id = %#x", sib, stored)
+		}
+		c.Close()
+	}
+}
+
+// The commit scan still counts a sane SIB_LINK sibling id (the +1 is taken
+// only after the bound).
+func TestCommitCountsSibLinkSiblingID(t *testing.T) {
+	path := objIDFixture(t)
+	c, v := openObjIDVolume(t, path)
+	defer c.Close()
+	ino, err := v.CreateFile(2, "a", []byte("x"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const sib = 77777
+	injectFSRecord(t, v, encodeSibLinkKey(ino, sib), encodeSibLinkValue(2, "a"))
+	if err := c.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if got := storedNextObjID(t, v); got != sib+1 {
+		t.Fatalf("apfs_next_obj_id = %d, want %d", got, sib+1)
+	}
+}
+
+// The allocator's in-use scan floors the counter with a SIB_LINK sibling id
+// even when no SIB_MAP carries it, and refuses (never wraps) a crafted one.
+func TestNextObjIDFloorCountsSibLinkSiblingID(t *testing.T) {
+	path := objIDFixture(t)
+	c, v := openObjIDVolume(t, path)
+	ino, err := v.CreateFile(2, "a", []byte("x"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const sib = 5000
+	injectFSRecord(t, v, encodeSibLinkKey(ino, sib), encodeSibLinkValue(2, "a"))
+	setStoredNextObjID(t, v, 16)
+	c.Close()
+
+	c, v = openObjIDVolume(t, path)
+	defer c.Close()
+	id, err := v.nextInodeOID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if id <= sib {
+		t.Fatalf("allocated %d, not above the SIB_LINK sibling id %d", id, sib)
+	}
+}
+
+func TestNextObjIDRefusesCraftedSibLinkSiblingID(t *testing.T) {
+	path := objIDFixture(t)
+	c, v := openObjIDVolume(t, path)
+	ino, err := v.CreateFile(2, "a", []byte("x"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	injectFSRecord(t, v, encodeSibLinkKey(ino, math.MaxUint64), encodeSibLinkValue(2, "a"))
+	c.Close()
+
+	c, v = openObjIDVolume(t, path)
+	defer c.Close()
+	if _, err := v.nextInodeOID(); !errors.Is(err, ErrObjectIDSpace) {
+		t.Fatalf("err = %v, want ErrObjectIDSpace", err)
+	}
+}
+
+// Boundary seeds for the entry-point fuzz target.
+func FuzzObjectIDEntryPoints(f *testing.F) {
+	for _, id := range badObjIDs {
+		f.Add(id)
+	}
+	f.Add(uint64(2))
+	f.Add(uint64(systemObjIDMark - 1))
+	f.Fuzz(func(t *testing.T, id uint64) {
+		p := objIDFixture(t)
+		c, v := openObjIDVolume(t, p)
+		defer c.Close()
+		before := fsRecordCount(t, v)
+		_, err := v.CreateFile(id, "f", []byte("x"))
+		if id >= systemObjIDMark {
+			if !errors.Is(err, ErrObjectID) {
+				t.Fatalf("CreateFile(%#x): %v, want ErrObjectID", id, err)
+			}
+			if fsRecordCount(t, v) != before {
+				t.Fatalf("CreateFile(%#x) changed the tree", id)
+			}
+		}
+		if got := maxObjIDInUse(t, v); got >= systemObjIDMark {
+			t.Fatalf("stored id %#x", got)
+		}
+	})
+}

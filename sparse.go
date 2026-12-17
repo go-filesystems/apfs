@@ -28,6 +28,9 @@ import (
 // (the existing OverwriteFile path doesn't yet handle hole-to-real
 // transitions; that would need additional extent-replacement logic).
 func (v *Volume) CreateSparseFile(parentOID uint64, name string, size uint64) (uint64, error) {
+	if err := checkObjID("parent id", parentOID); err != nil {
+		return 0, err
+	}
 	v.c.mu.Lock()
 	defer v.c.mu.Unlock()
 	if v.c.w == nil {

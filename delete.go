@@ -36,6 +36,9 @@ import (
 // xattrs and dstream_id stay because the other names still
 // reference them.
 func (v *Volume) DeleteFile(parentOID uint64, name string) error {
+	if err := checkObjID("parent id", parentOID); err != nil {
+		return err
+	}
 	v.c.mu.Lock()
 	defer v.c.mu.Unlock()
 	return v.deleteFileLocked(parentOID, name)
@@ -737,6 +740,9 @@ func (v *Volume) bumpAPSBCounter64(offset int, delta int64) error {
 // parent's nchildren, and decrements `apfs_num_directories` (APSB
 // +0xC0).
 func (v *Volume) DeleteDirectory(parentOID uint64, name string) error {
+	if err := checkObjID("parent id", parentOID); err != nil {
+		return err
+	}
 	v.c.mu.Lock()
 	defer v.c.mu.Unlock()
 	if v.c.w == nil {
