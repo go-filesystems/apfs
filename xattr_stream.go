@@ -97,6 +97,9 @@ func (v *Volume) SetXAttrStream(targetOID uint64, name string, payload []byte) e
 			return fmt.Errorf("apfs: SetXAttrStream: stream xattr val too short")
 		}
 		oldXattrObjID := binary.LittleEndian.Uint64(oldXVal[4:12])
+		if err := checkImageObjID("old xattr stream object id", oldXattrObjID); err != nil {
+			return err
+		}
 		// Find the old J_FILE_EXTENT under oldXattrObjID.
 		oldExtKey := encodeFileExtentKey(oldXattrObjID, 0)
 		_, oldExtVal, eerr := v.lookupFSTreeFirst(oldExtKey)

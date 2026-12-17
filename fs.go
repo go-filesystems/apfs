@@ -1879,6 +1879,9 @@ func (v *Volume) FindInode(oid uint64) (Inode, error) {
 		return Inode{}, os.ErrNotExist
 	}
 	if ino.ParentID != 0 {
+		if err := checkImageObjID("inode parent id", ino.ParentID); err != nil {
+			return Inode{}, err
+		}
 		drecTarget := make([]byte, 8)
 		binary.LittleEndian.PutUint64(drecTarget, objKeyHeader(ino.ParentID, jTypeDirRec))
 		err = v.seekAndIterate(drecTarget, func(k, val []byte) (bool, error) {

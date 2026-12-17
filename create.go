@@ -673,6 +673,9 @@ func (v *Volume) CreateHardlink(targetOID, newParentOID uint64, newName string) 
 		// the primary drec's (parent, name) to populate its sibling-link
 		// record; walk the FS-tree to find it.
 		primaryParentID := binary.LittleEndian.Uint64(inodeVal[0:8])
+		if err := checkImageObjID("primary inode parent id", primaryParentID); err != nil {
+			return err
+		}
 		type drecHit struct {
 			key  []byte
 			val  []byte
@@ -1544,17 +1547,31 @@ func checkObjID(what string, id uint64) error {
 	return nil
 }
 
+// checkImageObjID refuses an object id READ FROM THE IMAGE (a drec's file_id,
+// a sibling id in a J_SIBLING_LINK key, a parent id in a sibling-link or
+// inode value) that does not fit OBJ_ID_MASK, with an ErrObjectID-wrapped
+// corruption error. System ids at or above SYSTEM_OBJ_ID_MARK that do fit are
+// legal in an image and pass. what names the field in the error.
+func checkImageObjID(what string, id uint64) error {
+	if id&^uint64(objIDMask) != 0 {
+		return fmt.Errorf("%w: corrupt image: %s %#x does not fit OBJ_ID_MASK", ErrObjectID, what, id)
+	}
+	return nil
+}
+
 // invalidObjKey is the header objKeyHeader returns for an id that does not fit
-// OBJ_ID_MASK: all ones, so no record of any real type is addressed.
+// OBJ_ID_MASK: all ones, which is type 0xF with id OBJ_ID_MASK. It is NOT a
+// key that matches nothing: a crafted image can hold a record under it.
 const invalidObjKey = ^uint64(0)
 
 // objKeyHeader packs an object id and a record type into a j_key_t
 // obj_id_and_type. An id above OBJ_ID_MASK would be OR-ed over the type
 // nibble and address a record of another type, so it is never masked or
-// OR-ed: the result is invalidObjKey, which matches nothing (a lookup finds
-// no record). Every public entry point that takes an id refuses it first with
-// ErrObjectID, so only an id read from a crafted image can get here; that
-// must not panic the reader.
+// OR-ed: the result is invalidObjKey, a last resort that must be
+// unreachable. It is, because every id gets there only after a refusal:
+// public entry points call checkObjID (ErrObjectID) and every id read from
+// an image calls checkImageObjID before it is encoded. It does not panic
+// because a missed site must not become a denial of service.
 func objKeyHeader(id uint64, typ uint8) uint64 {
 	if id&^uint64(objIDMask) != 0 {
 		return invalidObjKey

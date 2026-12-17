@@ -84,6 +84,9 @@ func (v *Volume) deleteFileLocked(parentOID uint64, name string) error {
 		return fmt.Errorf("apfs: DeleteFile: drec val too short")
 	}
 	fileOID := binary.LittleEndian.Uint64(drecVal[0:8])
+	if err := checkImageObjID("drec file_id", fileOID); err != nil {
+		return fmt.Errorf("apfs: DeleteFile: %w", err)
+	}
 
 	// 2. Look up the inode and verify nlink == 1 (the only case we
 	//    support in this iteration).
@@ -262,6 +265,9 @@ func (v *Volume) deleteHardlinkAlias(parentOID uint64, name string, fileOID uint
 	if err != nil {
 		return fmt.Errorf("apfs: DeleteFile (alias): %w", err)
 	}
+	if err := checkImageObjID("sibling id", siblingID); err != nil {
+		return fmt.Errorf("apfs: DeleteFile (alias): %w", err)
+	}
 
 	// 2. Re-read the inode to compute the updated value (nlink - 1).
 	inodeKey := encodeInodeKey(fileOID)
@@ -293,6 +299,12 @@ func (v *Volume) deleteHardlinkAlias(parentOID uint64, name string, fileOID uint
 		survivor, err := v.findSurvivingSibling(fileOID, siblingID)
 		if err != nil {
 			return fmt.Errorf("apfs: DeleteFile (alias): find survivor: %w", err)
+		}
+		if err := checkImageObjID("survivor sibling id", survivor.siblingID); err != nil {
+			return fmt.Errorf("apfs: DeleteFile (alias): %w", err)
+		}
+		if err := checkImageObjID("survivor parent id", survivor.parentOID); err != nil {
+			return fmt.Errorf("apfs: DeleteFile (alias): %w", err)
 		}
 		toRemove = append(toRemove,
 			encodeSibLinkKey(fileOID, survivor.siblingID),
@@ -780,6 +792,9 @@ func (v *Volume) DeleteDirectory(parentOID uint64, name string) error {
 		return fmt.Errorf("apfs: DeleteDirectory: drec val too short")
 	}
 	dirOID := binary.LittleEndian.Uint64(drecVal[0:8])
+	if err := checkImageObjID("drec file_id", dirOID); err != nil {
+		return fmt.Errorf("apfs: DeleteDirectory: %w", err)
+	}
 
 	// Refuse to remove the synthetic top-level directories.
 	if dirOID == apfsRootDirInoNum || dirOID == apfsPrivDirInoNum || dirOID == apfsRootDirParent {

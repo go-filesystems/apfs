@@ -261,6 +261,82 @@ func TestNextObjIDRefusesCraftedSibLinkSiblingID(t *testing.T) {
 	}
 }
 
+// poisonedImage injects the crafted image of the review of #83: a drec
+// 2/"evil" whose file_id is badID, and a type-15 record keyed at the all-ones
+// header (the key a poisoned encoder used to emit) holding an inode value whose
+// parent is 2. It returns the poison record's key and value.
+func poisonedImage(t *testing.T, v *Volume, badID uint64) (key, val []byte) {
+	t.Helper()
+	injectFSRecord(t, v, encodeDrecKey(2, "evil"), encodeDrecValue(badID, drecTypeRegFile))
+	key = make([]byte, 8)
+	binary.LittleEndian.PutUint64(key, math.MaxUint64)
+	val = encodeInodeValue(0x3e7, 2, 0, 0, 0o100644)
+	injectFSRecord(t, v, key, val)
+	return key, val
+}
+
+// poisonRecordIntact reports whether the poison record is still present and
+// still names parent 2.
+func poisonRecordIntact(t *testing.T, v *Volume, key []byte) bool {
+	t.Helper()
+	found := false
+	if err := v.traverseFSTree(func(k, val []byte) error {
+		if string(k) == string(key) && len(val) >= 8 && binary.LittleEndian.Uint64(val[0:8]) == 2 {
+			found = true
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return found
+}
+
+// An id read FROM THE IMAGE is as untrusted as a caller's: a crafted drec
+// file_id must be refused, never turned into a key that matches a record.
+func TestImageSourcedIDsAreRefused(t *testing.T) {
+	var dstDir uint64
+	for _, badID := range []uint64{math.MaxUint64, 1 << 60, 1<<60 | 2} {
+		cases := []struct {
+			name string
+			call func(v *Volume) error
+		}{
+			{"DeleteFile", func(v *Volume) error { return v.DeleteFile(2, "evil") }},
+			{"DeleteDirectory", func(v *Volume) error { return v.DeleteDirectory(2, "evil") }},
+			{"Rename source", func(v *Volume) error { return v.Rename(2, "evil", dstDir, "z") }},
+			{"Rename overwrite", func(v *Volume) error { return v.Rename(2, "src", 2, "evil") }},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				c, v := openObjIDVolume(t, objIDFixture(t))
+				defer c.Close()
+				// Allocate before poisoning: the poison record itself makes
+				// the id counter invalid, so later allocations refuse.
+				var err error
+				if dstDir, err = v.CreateDirectory(2, "dst", 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if _, err = v.CreateFile(2, "src", []byte("s")); err != nil {
+					t.Fatal(err)
+				}
+				key, _ := poisonedImage(t, v, badID)
+				before := fsRecordCount(t, v)
+				err = tc.call(v)
+				if !errors.Is(err, ErrObjectID) {
+					t.Fatalf("%s(file_id %#x): err = %v, want ErrObjectID", tc.name, badID, err)
+				}
+				if !poisonRecordIntact(t, v, key) {
+					t.Fatalf("%s(file_id %#x): the poison record was modified or removed", tc.name, badID)
+				}
+				if tc.name == "DeleteFile" || tc.name == "DeleteDirectory" {
+					if after := fsRecordCount(t, v); after != before {
+						t.Fatalf("%s: records %d -> %d", tc.name, before, after)
+					}
+				}
+			})
+		}
+	}
+}
+
 // Boundary seeds for the entry-point fuzz target.
 func FuzzObjectIDEntryPoints(f *testing.F) {
 	for _, id := range badObjIDs {
@@ -273,13 +349,27 @@ func FuzzObjectIDEntryPoints(f *testing.F) {
 		c, v := openObjIDVolume(t, p)
 		defer c.Close()
 		before := fsRecordCount(t, v)
-		_, err := v.CreateFile(id, "f", []byte("x"))
-		if id >= systemObjIDMark {
-			if !errors.Is(err, ErrObjectID) {
-				t.Fatalf("CreateFile(%#x): %v, want ErrObjectID", id, err)
-			}
-			if fsRecordCount(t, v) != before {
-				t.Fatalf("CreateFile(%#x) changed the tree", id)
+		calls := []struct {
+			name string
+			call func() error
+		}{
+			{"CreateFile", func() error { _, e := v.CreateFile(id, "f", []byte("x")); return e }},
+			{"CreateDirectory", func() error { _, e := v.CreateDirectory(id, "d", 0o755); return e }},
+			{"SetXAttr", func() error { return v.SetXAttr(id, "user.x", []byte("v")) }},
+			{"CreateHardlink", func() error { return v.CreateHardlink(id, 2, "h") }},
+			{"DeleteFile", func() error { return v.DeleteFile(id, "f") }},
+			{"Rename", func() error { return v.Rename(id, "f", 2, "g") }},
+			{"LookupInodeRecord", func() error { _, e := v.LookupInodeRecord(id); return e }},
+		}
+		for _, cl := range calls {
+			err := cl.call()
+			if id >= systemObjIDMark {
+				if !errors.Is(err, ErrObjectID) {
+					t.Fatalf("%s(%#x): %v, want ErrObjectID", cl.name, id, err)
+				}
+				if fsRecordCount(t, v) != before {
+					t.Fatalf("%s(%#x) changed the tree", cl.name, id)
+				}
 			}
 		}
 		if got := maxObjIDInUse(t, v); got >= systemObjIDMark {
