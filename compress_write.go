@@ -111,6 +111,9 @@ func (v *Volume) CreateFileCompressedCodec(parentOID uint64, name string, data [
 }
 
 func (v *Volume) createFileCompressed(parentOID uint64, name string, data []byte, codec CompressionCodec) (uint64, error) {
+	if err := checkObjID("parent id", parentOID); err != nil {
+		return 0, err
+	}
 	v.c.mu.Lock()
 	defer v.c.mu.Unlock()
 	if v.c.w == nil {

@@ -77,6 +77,9 @@ func (v *Volume) CreateCharDevice(parentOID uint64, name string, perm uint16, rd
 // xfieldType=inoExtTypeRDEV (13) carries the rdev number for device
 // nodes.
 func (v *Volume) createSpecialInode(parentOID uint64, name string, mode, drecType uint16, xfieldType byte, rdev uint32) (uint64, error) {
+	if err := checkObjID("parent id", parentOID); err != nil {
+		return 0, err
+	}
 	if v.c.w == nil {
 		return 0, ErrReadOnly
 	}

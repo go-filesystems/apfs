@@ -39,6 +39,12 @@ import (
 // rename requires updating the corresponding J_SIBLING_LINK record's
 // stored (parent_id, name) and is left as follow-up work.
 func (v *Volume) Rename(oldParentOID uint64, oldName string, newParentOID uint64, newName string) (retErr error) {
+	if err := checkObjID("old parent id", oldParentOID); err != nil {
+		return err
+	}
+	if err := checkObjID("new parent id", newParentOID); err != nil {
+		return err
+	}
 	v.c.mu.Lock()
 	defer v.c.mu.Unlock()
 	if v.c.w == nil {
@@ -86,6 +92,9 @@ func (v *Volume) Rename(oldParentOID uint64, oldName string, newParentOID uint64
 		return fmt.Errorf("apfs: Rename: source drec val too short")
 	}
 	fileID := binary.LittleEndian.Uint64(oldDrecVal[0:8])
+	if err := checkImageObjID("source drec file_id", fileID); err != nil {
+		return fmt.Errorf("apfs: Rename: %w", err)
+	}
 
 	// 1b. Read and validate the source inode BEFORE anything is changed: a
 	//     refusal found after the destination was deleted would lose it.
@@ -118,6 +127,9 @@ func (v *Volume) Rename(oldParentOID uint64, oldName string, newParentOID uint64
 			return fmt.Errorf("apfs: Rename: destination drec val too short")
 		}
 		destFileID := binary.LittleEndian.Uint64(existingDrecVal[0:8])
+		if err := checkImageObjID("destination drec file_id", destFileID); err != nil {
+			return fmt.Errorf("apfs: Rename: %w", err)
+		}
 		if destFileID == fileID {
 			// Same inode behind both names (shouldn't happen with
 			// nlink==1 but defend against it). Nothing to do.

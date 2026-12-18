@@ -63,6 +63,9 @@ func walkAncestors(dirID, newParentOID uint64, lookup func(key []byte) ([]byte, 
 			return fmt.Errorf("apfs: Rename: ancestor %d of %d: inode val too short", cur, newParentOID)
 		}
 		cur = binary.LittleEndian.Uint64(val[0:8])
+		if err := checkImageObjID("ancestor parent id", cur); err != nil {
+			return err
+		}
 	}
 	return fmt.Errorf("apfs: Rename: parent chain of %d too deep or cyclic", newParentOID)
 }
