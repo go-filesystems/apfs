@@ -1567,11 +1567,15 @@ const invalidObjKey = ^uint64(0)
 // objKeyHeader packs an object id and a record type into a j_key_t
 // obj_id_and_type. An id above OBJ_ID_MASK would be OR-ed over the type
 // nibble and address a record of another type, so it is never masked or
-// OR-ed: the result is invalidObjKey, a last resort that must be
-// unreachable. It is, because every id gets there only after a refusal:
-// public entry points call checkObjID (ErrObjectID) and every id read from
-// an image calls checkImageObjID before it is encoded. It does not panic
-// because a missed site must not become a denial of service.
+// OR-ed: the result is invalidObjKey, a last resort. It is meant to be
+// unreachable, and that holds only while every id reaches here after a
+// refusal: public entry points call checkObjID (ErrObjectID), every id read
+// from an image calls checkImageObjID, and every id this package allocates
+// for a record key comes from nextInodeOID, which is bounded
+// (ErrObjectIDSpace). Container.allocVirtualOID is NOT bounded: it names
+// tree nodes in an object map, never a j_key_t, and must not feed a key
+// (SetXAttrStream once did). It does not panic because a missed site must
+// not become a denial of service.
 func objKeyHeader(id uint64, typ uint8) uint64 {
 	if id&^uint64(objIDMask) != 0 {
 		return invalidObjKey
