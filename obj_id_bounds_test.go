@@ -337,6 +337,209 @@ func TestImageSourcedIDsAreRefused(t *testing.T) {
 	}
 }
 
+// rewriteFSRecord replaces the record at oldKey by (newKey, newVal) in the
+// single-leaf FS-tree root.
+func rewriteFSRecord(t *testing.T, v *Volume, oldKey, newKey, newVal []byte) {
+	t.Helper()
+	bs := v.physicalBlockSize()
+	rootPaddr, err := paddrOfRoot(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	xid := v.rootNode.hdr.xid
+	if xid == 0 {
+		xid = defaultFormatXID
+	}
+	existing, err := readAllLeafEntries(v.rootNode, v.rootInfo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	all := filterOutKeys(append([]fsLeafKV(nil), existing...), [][]byte{oldKey})
+	all = upsertEntry(all, newKey, newVal)
+	leaf, err := emitFSTreeLeafExplicit(all, int(bs), v.apsb.rootTreeOID, xid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := v.c.w.WriteAt(leaf, int64(rootPaddr*bs)); err != nil {
+		t.Fatal(err)
+	}
+	if err := v.reloadRoot(rootPaddr); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// setInodeParent rewrites the parent id stored in inode oid's value.
+func setInodeParent(t *testing.T, v *Volume, oid, parent uint64) {
+	t.Helper()
+	val, err := v.LookupInodeRawValue(oid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	val = append([]byte(nil), val...)
+	binary.LittleEndian.PutUint64(val[0:8], parent)
+	key := encodeInodeKey(oid)
+	rewriteFSRecord(t, v, key, key, val)
+}
+
+// sibLinks returns copies of the J_SIBLING_LINK records of inode oid, by name.
+func sibLinks(t *testing.T, v *Volume, oid uint64) map[string][2][]byte {
+	t.Helper()
+	out := map[string][2][]byte{}
+	if err := v.traverseFSTree(func(k, val []byte) error {
+		o, typ, jerr := jKeyHeader(k)
+		if jerr != nil || o != oid || typ != jTypeSibLink || len(k) < 16 || len(val) < 10 {
+			return nil
+		}
+		n := int(binary.LittleEndian.Uint16(val[8:10]))
+		name := string(val[10 : 10+n])
+		for len(name) > 0 && name[len(name)-1] == 0 {
+			name = name[:len(name)-1]
+		}
+		out[name] = [2][]byte{append([]byte(nil), k...), append([]byte(nil), val...)}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+// Ids stored inside records (inode parent, sibling link, xattr stream) are
+// image-sourced too: each is refused with ErrObjectID.
+func TestImageStoredIDsInsideRecordsAreRefused(t *testing.T) {
+	const bad = uint64(math.MaxUint64)
+	open := func(t *testing.T) (*Volume, func()) {
+		c, v := openObjIDVolume(t, objIDFixture(t))
+		return v, func() { c.Close() }
+	}
+	t.Run("CreateHardlink primary parent", func(t *testing.T) {
+		v, done := open(t)
+		defer done()
+		f, err := v.CreateFile(2, "f", []byte("x"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		setInodeParent(t, v, f, bad)
+		if err := v.CreateHardlink(f, 2, "h"); !errors.Is(err, ErrObjectID) {
+			t.Fatalf("err = %v, want ErrObjectID", err)
+		}
+	})
+	t.Run("FindInode parent", func(t *testing.T) {
+		v, done := open(t)
+		defer done()
+		f, err := v.CreateFile(2, "f", []byte("x"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		setInodeParent(t, v, f, bad)
+		if _, err := v.FindInode(f); !errors.Is(err, ErrObjectID) {
+			t.Fatalf("err = %v, want ErrObjectID", err)
+		}
+	})
+	t.Run("Rename ancestor walk", func(t *testing.T) {
+		v, done := open(t)
+		defer done()
+		a, err := v.CreateDirectory(2, "a", 0o755)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, err := v.CreateDirectory(2, "b", 0o755)
+		if err != nil {
+			t.Fatal(err)
+		}
+		setInodeParent(t, v, b, bad)
+		if err := v.Rename(2, "a", b, "x"); !errors.Is(err, ErrObjectID) {
+			t.Fatalf("err = %v, want ErrObjectID (dir %d)", err, a)
+		}
+	})
+	t.Run("Rename destination drec without inode", func(t *testing.T) {
+		v, done := open(t)
+		defer done()
+		if _, err := v.CreateFile(2, "src", []byte("s")); err != nil {
+			t.Fatal(err)
+		}
+		injectFSRecord(t, v, encodeDrecKey(2, "evil"), encodeDrecValue(bad, drecTypeRegFile))
+		if err := v.Rename(2, "src", 2, "evil"); !errors.Is(err, ErrObjectID) {
+			t.Fatalf("err = %v, want ErrObjectID", err)
+		}
+	})
+	t.Run("DeleteFile alias sibling id", func(t *testing.T) {
+		v, done := open(t)
+		defer done()
+		f, err := v.CreateFile(2, "f", []byte("x"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := v.CreateHardlink(f, 2, "h"); err != nil {
+			t.Fatal(err)
+		}
+		kv := sibLinks(t, v, f)["h"]
+		nk := append([]byte(nil), kv[0]...)
+		binary.LittleEndian.PutUint64(nk[8:16], bad)
+		rewriteFSRecord(t, v, kv[0], nk, kv[1])
+		if err := v.DeleteFile(2, "h"); !errors.Is(err, ErrObjectID) {
+			t.Fatalf("err = %v, want ErrObjectID", err)
+		}
+	})
+	t.Run("DeleteFile survivor sibling id", func(t *testing.T) {
+		v, done := open(t)
+		defer done()
+		f, err := v.CreateFile(2, "f", []byte("x"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := v.CreateHardlink(f, 2, "h"); err != nil {
+			t.Fatal(err)
+		}
+		kv := sibLinks(t, v, f)["f"]
+		nk := append([]byte(nil), kv[0]...)
+		binary.LittleEndian.PutUint64(nk[8:16], bad)
+		rewriteFSRecord(t, v, kv[0], nk, kv[1])
+		if err := v.DeleteFile(2, "h"); !errors.Is(err, ErrObjectID) {
+			t.Fatalf("err = %v, want ErrObjectID", err)
+		}
+	})
+	t.Run("DeleteFile survivor parent id", func(t *testing.T) {
+		v, done := open(t)
+		defer done()
+		f, err := v.CreateFile(2, "f", []byte("x"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := v.CreateHardlink(f, 2, "h"); err != nil {
+			t.Fatal(err)
+		}
+		kv := sibLinks(t, v, f)["f"]
+		nv := append([]byte(nil), kv[1]...)
+		binary.LittleEndian.PutUint64(nv[0:8], bad)
+		rewriteFSRecord(t, v, kv[0], kv[0], nv)
+		if err := v.DeleteFile(2, "h"); !errors.Is(err, ErrObjectID) {
+			t.Fatalf("err = %v, want ErrObjectID", err)
+		}
+	})
+	t.Run("SetXAttrStream old stream id", func(t *testing.T) {
+		v, done := open(t)
+		defer done()
+		f, err := v.CreateFile(2, "f", []byte("x"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := v.SetXAttrStream(f, "user.big", []byte("v")); err != nil {
+			t.Fatal(err)
+		}
+		key := encodeXattrKey(f, "user.big")
+		val, found, err := v.lookupExisting(key)
+		if err != nil || !found {
+			t.Fatalf("xattr lookup: found=%v err=%v", found, err)
+		}
+		val = append([]byte(nil), val...)
+		binary.LittleEndian.PutUint64(val[4:12], bad)
+		rewriteFSRecord(t, v, key, key, val)
+		if err := v.SetXAttrStream(f, "user.big", []byte("w")); !errors.Is(err, ErrObjectID) {
+			t.Fatalf("err = %v, want ErrObjectID", err)
+		}
+	})
+}
+
 // Boundary seeds for the entry-point fuzz target.
 func FuzzObjectIDEntryPoints(f *testing.F) {
 	for _, id := range badObjIDs {
