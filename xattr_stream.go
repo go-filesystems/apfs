@@ -10,8 +10,10 @@ package filesystem_apfs
 //     [j_xattr_dstream, 48 bytes]
 //
 //   j_xattr_dstream:
-//     uint64 xattr_obj_id  (a fresh virtual oid; FS-tree carries
-//                          J_FILE_EXTENT keyed under this oid + J_DSTREAM_ID)
+//     uint64 xattr_obj_id  (a fresh file-system object id, drawn from the
+//                          volume's apfs_next_obj_id counter; the FS-tree
+//                          carries J_FILE_EXTENT keyed under this id +
+//                          J_DSTREAM_ID)
 //     j_dstream (40 bytes):
 //       uint64 size
 //       uint64 alloced_size
@@ -24,6 +26,7 @@ package filesystem_apfs
 
 import (
 	"encoding/binary"
+	"errors"
 	"fmt"
 )
 
@@ -79,8 +82,19 @@ func (v *Volume) SetXAttrStream(targetOID uint64, name string, payload []byte) e
 	//    and J_DSTREAM_ID records), so it comes from the bounded per-volume
 	//    counter (v.nextInodeOID), never from the container's unbounded
 	//    virtual-oid pool. It is drawn once every lookup and validation has
-	//    passed (the draw persists the counter) and before the old extent of
-	//    a replaced xattr is freed, so any refusal leaves the image intact.
+	//    passed. The draw itself persists the counter into the APSB, so a
+	//    refusal AFTER it (no space, a write error) leaves that one counter
+	//    advanced; a refusal of the draw (ErrObjectIDSpace) and every
+	//    validation refusal before it change nothing. The old extent of a
+	//    replaced xattr is released only at step 5, after the new extent is
+	//    allocated, written and referenced by the tree: a refused allocation
+	//    leaves the old xattr, its extent, extent-ref record, bitmap and
+	//    allocation count as they were. A failure of the extent-ref or
+	//    allocation-count step releases the new extent again (a failure
+	//    inside the bitmap update itself is a partial write and is left as
+	//    it is); a failure while the tree is being
+	//    rewritten leaves the new extent allocated (it may already be
+	//    referenced), and a failure at step 5 leaks the old blocks.
 	var xattrObjID uint64
 
 	// 0. Look up any existing xattr by (targetOID, name). If it's a
@@ -88,6 +102,8 @@ func (v *Volume) SetXAttrStream(targetOID uint64, name string, payload []byte) e
 	//    extent-ref, J_FILE_EXTENT, J_DSTREAM_ID). The new J_XATTR
 	//    under the same key will overwrite the old via upsert.
 	var toRemoveKeys [][]byte
+	var oldPhys, oldBlocks uint64
+	var haveOld bool
 	xKeyExisting := encodeXattrKey(targetOID, name)
 	oldXVal, oldFound, lerr := v.lookupExisting(xKeyExisting)
 	if lerr != nil {
@@ -118,22 +134,10 @@ func (v *Volume) SetXAttrStream(targetOID uint64, name string, payload []byte) e
 		if !ok {
 			return fmt.Errorf("apfs: SetXAttrStream: decode old extent")
 		}
-		oldBlocks := (oldExt.length + bs - 1) / bs
+		oldPhys, oldBlocks, haveOld = oldExt.physBlock, (oldExt.length+bs-1)/bs, true
 		var aerr error
 		if xattrObjID, aerr = v.nextInodeOID(); aerr != nil {
 			return aerr
-		}
-		freed, err := v.removeExtentRefRecord(oldExt.physBlock)
-		if err != nil {
-			return fmt.Errorf("apfs: SetXAttrStream: remove old extent-ref: %w", err)
-		}
-		if freed {
-			if err := v.c.markBlocksFreed(oldExt.physBlock, oldBlocks); err != nil {
-				return fmt.Errorf("apfs: SetXAttrStream: free old extent at %d: %w", oldExt.physBlock, err)
-			}
-			if err := v.bumpFSAllocCount(-int64(oldBlocks)); err != nil {
-				return fmt.Errorf("apfs: SetXAttrStream: decrement alloc count: %w", err)
-			}
 		}
 		toRemoveKeys = append(toRemoveKeys, oldExtKey, encodeDStreamIDKey(oldXattrObjID))
 	} else {
@@ -161,13 +165,17 @@ func (v *Volume) SetXAttrStream(targetOID uint64, name string, payload []byte) e
 		return fmt.Errorf("apfs: SetXAttrStream: write payload: %w", err)
 	}
 	if err := v.c.markBlocksAllocated(firstBlock, extBlocks); err != nil {
+		// Left as is: the bitmap, CIB and spaceman are written one after the
+		// other, so a failure part-way is a partial write that freeing the
+		// blocks again would double-count.
 		return err
 	}
 	if err := v.appendExtentRefRecord(firstBlock, extBlocks, xattrObjID); err != nil {
-		return err
+		return errors.Join(err, v.c.markBlocksFreed(firstBlock, extBlocks))
 	}
 	if err := v.bumpFSAllocCount(int64(extBlocks)); err != nil {
-		return err
+		_, rerr := v.removeExtentRefRecord(firstBlock)
+		return errors.Join(err, rerr, v.c.markBlocksFreed(firstBlock, extBlocks))
 	}
 
 	// 3. Build the records:
@@ -189,6 +197,34 @@ func (v *Volume) SetXAttrStream(targetOID uint64, name string, payload []byte) e
 
 	// 4. Insert into the FS-tree (single-leaf or multi-level), removing
 	//    any stale old-storage keys collected in step 0.
+	if err := v.writeStreamRecords(newRecords, toRemoveKeys, rootPaddr, leafXID); err != nil {
+		return err
+	}
+
+	// 5. The tree no longer references the old extent: release it (extent-ref
+	//    record, bitmap, allocation count). A failure here leaves the old
+	//    blocks allocated and unreferenced (a leak, never a dangling xattr).
+	if haveOld {
+		freed, err := v.removeExtentRefRecord(oldPhys)
+		if err != nil {
+			return fmt.Errorf("apfs: SetXAttrStream: remove old extent-ref: %w", err)
+		}
+		if freed {
+			if err := v.c.markBlocksFreed(oldPhys, oldBlocks); err != nil {
+				return fmt.Errorf("apfs: SetXAttrStream: free old extent at %d: %w", oldPhys, err)
+			}
+			if err := v.bumpFSAllocCount(-int64(oldBlocks)); err != nil {
+				return fmt.Errorf("apfs: SetXAttrStream: decrement alloc count: %w", err)
+			}
+		}
+	}
+	return nil
+}
+
+// writeStreamRecords removes the stale keys from the FS-tree and upserts the
+// new records.
+func (v *Volume) writeStreamRecords(newRecords []fsLeafKV, toRemoveKeys [][]byte, rootPaddr, leafXID uint64) error {
+	bs := v.physicalBlockSize()
 	if v.rootNode.IsLeaf() {
 		existing, err := readAllLeafEntries(v.rootNode, v.rootInfo)
 		if err != nil {
