@@ -54,6 +54,9 @@ func (v *Volume) CreateFile(parentOID uint64, name string, data []byte) (uint64,
 // CreateFileMode is CreateFile with explicit permission bits (the low 12
 // bits of perm; the file-type bits are always S_IFREG).
 func (v *Volume) CreateFileMode(parentOID uint64, name string, data []byte, perm uint16) (uint64, error) {
+	if err := checkObjID("parent id", parentOID); err != nil {
+		return 0, err
+	}
 	v.c.mu.Lock()
 	defer v.c.mu.Unlock()
 	if v.c.w == nil {
@@ -259,6 +262,9 @@ const drecTypeSymlink uint16 = 10
 // `os.Geteuid()/Getegid()` to match what `apfs.kext` writes when the
 // host user creates a symlink through the mounted volume.
 func (v *Volume) CreateSymlink(parentOID uint64, name, target string) (uint64, error) {
+	if err := checkObjID("parent id", parentOID); err != nil {
+		return 0, err
+	}
 	v.c.mu.Lock()
 	defer v.c.mu.Unlock()
 	if v.c.w == nil {
@@ -415,7 +421,7 @@ func encodeSymlinkInodeValue(oid, parentID uint64, mode uint16) []byte {
 func encodeXattrKey(oid uint64, name string) []byte {
 	rawName := append([]byte(name), 0)
 	k := make([]byte, 10+len(rawName))
-	binary.LittleEndian.PutUint64(k[0:8], oid|(uint64(jTypeXattr)<<60))
+	binary.LittleEndian.PutUint64(k[0:8], objKeyHeader(oid, jTypeXattr))
 	binary.LittleEndian.PutUint16(k[8:10], uint16(len(rawName)))
 	copy(k[10:], rawName)
 	return k
@@ -451,6 +457,9 @@ func encodeXattrEmbeddedValue(payload []byte) []byte {
 // already exists, its value is overwritten. Reads via `ListXAttrs`
 // after a Commit see the new payload.
 func (v *Volume) SetXAttr(oid uint64, name string, payload []byte) error {
+	if err := checkObjID("inode id", oid); err != nil {
+		return err
+	}
 	v.c.mu.Lock()
 	defer v.c.mu.Unlock()
 	if v.c.w == nil {
@@ -520,7 +529,7 @@ func (v *Volume) SetXAttr(oid uint64, name string, payload []byte) error {
 // oid) but differ in sibling_id, one per name the inode is linked under.
 func encodeSibLinkKey(oid, siblingID uint64) []byte {
 	k := make([]byte, 16)
-	binary.LittleEndian.PutUint64(k[0:8], oid|(uint64(jTypeSibLink)<<60))
+	binary.LittleEndian.PutUint64(k[0:8], objKeyHeader(oid, jTypeSibLink))
 	binary.LittleEndian.PutUint64(k[8:16], siblingID)
 	return k
 }
@@ -548,7 +557,7 @@ func encodeSibLinkValue(parentID uint64, name string) []byte {
 // this back-reference.
 func encodeSibMapKey(siblingID uint64) []byte {
 	k := make([]byte, 8)
-	binary.LittleEndian.PutUint64(k, siblingID|(uint64(jTypeSibMap)<<60))
+	binary.LittleEndian.PutUint64(k, objKeyHeader(siblingID, jTypeSibMap))
 	return k
 }
 
@@ -601,6 +610,12 @@ func encodeDrecValueWithSiblingID(fileID uint64, fileType uint16, siblingID uint
 //     when the existing drec's parent is the root dir AND newParentOID
 //     is also the root dir, which is the common test workload.
 func (v *Volume) CreateHardlink(targetOID, newParentOID uint64, newName string) error {
+	if err := checkObjID("target id", targetOID); err != nil {
+		return err
+	}
+	if err := checkObjID("parent id", newParentOID); err != nil {
+		return err
+	}
 	v.c.mu.Lock()
 	defer v.c.mu.Unlock()
 	if v.c.w == nil {
@@ -658,6 +673,9 @@ func (v *Volume) CreateHardlink(targetOID, newParentOID uint64, newName string) 
 		// the primary drec's (parent, name) to populate its sibling-link
 		// record; walk the FS-tree to find it.
 		primaryParentID := binary.LittleEndian.Uint64(inodeVal[0:8])
+		if err := checkImageObjID("primary inode parent id", primaryParentID); err != nil {
+			return err
+		}
 		type drecHit struct {
 			key  []byte
 			val  []byte
@@ -838,6 +856,9 @@ func bytesIndexByte(b []byte, c byte) int {
 // to bind the dentry under the canonical root directory; both rebind
 // to oid 2.
 func (v *Volume) CreateDirectory(parentOID uint64, name string, perm uint16) (uint64, error) {
+	if err := checkObjID("parent id", parentOID); err != nil {
+		return 0, err
+	}
 	v.c.mu.Lock()
 	defer v.c.mu.Unlock()
 	if v.c.w == nil {
@@ -1428,9 +1449,19 @@ func (v *Volume) nextInodeOID() (uint64, error) {
 			// j_key_t (inode, sibling map, data stream of an xattr or an
 			// extent), so all of them floor the counter. A key too short
 			// to hold one yields id 0 and floors nothing.
-			oid, _, _ := jKeyHeader(k)
+			oid, typ, _ := jKeyHeader(k)
 			if oid > highest {
 				highest = oid
+			}
+			// A J_SIBLING_LINK carries its sibling id (drawn from this same
+			// pool) in the 8 bytes after the j_key_t, and a lagging counter
+			// must clear it even when no J_SIBLING_MAP names it. The field
+			// is a raw 64-bit value: a crafted one only pushes the cursor
+			// past the last user id, which is refused below before any +1.
+			if typ == jTypeSibLink && len(k) >= 16 {
+				if sib := binary.LittleEndian.Uint64(k[8:16]); sib > highest {
+					highest = sib
+				}
 			}
 			return nil
 		}); err != nil {
@@ -1493,6 +1524,64 @@ const apsbNextObjIDOff = 0xB0
 // for the system, and the id space below it fits the 60 bits of OBJ_ID_MASK
 // (0x0fffffffffffffff) that j_key_t leaves for an id.
 const systemObjIDMark = 0x0fffffff00000000
+
+// objIDMask is OBJ_ID_MASK (Apple File System Reference, j_key_t, p.72): the
+// low 60 bits of a j_key_t's obj_id_and_type are the object id, the high 4
+// (OBJ_TYPE_MASK, OBJ_TYPE_SHIFT 60) are its type.
+const objIDMask = 0x0fffffffffffffff
+
+// ErrObjectID is returned when a caller supplies an object id (a parent
+// directory, an inode, a link target) that is not a user object id: one at or
+// above SYSTEM_OBJ_ID_MARK, which includes every id with a bit set above
+// OBJ_ID_MASK. Such an id is refused, never masked, because OR-ing it into a
+// j_key_t would overwrite the record's type nibble and store a record under
+// the wrong type.
+var ErrObjectID = errors.New("apfs: object id is outside the user object-id range")
+
+// checkObjID refuses an id that is not a user object id. what names the
+// argument in the error.
+func checkObjID(what string, id uint64) error {
+	if id >= systemObjIDMark {
+		return fmt.Errorf("%w: %s %#x is not below SYSTEM_OBJ_ID_MARK %#x", ErrObjectID, what, id, uint64(systemObjIDMark))
+	}
+	return nil
+}
+
+// checkImageObjID refuses an object id READ FROM THE IMAGE (a drec's file_id,
+// a sibling id in a J_SIBLING_LINK key, a parent id in a sibling-link or
+// inode value) that does not fit OBJ_ID_MASK, with an ErrObjectID-wrapped
+// corruption error. System ids at or above SYSTEM_OBJ_ID_MARK that do fit are
+// legal in an image and pass. what names the field in the error.
+func checkImageObjID(what string, id uint64) error {
+	if id&^uint64(objIDMask) != 0 {
+		return fmt.Errorf("%w: corrupt image: %s %#x does not fit OBJ_ID_MASK", ErrObjectID, what, id)
+	}
+	return nil
+}
+
+// invalidObjKey is the header objKeyHeader returns for an id that does not fit
+// OBJ_ID_MASK: all ones, which is type 0xF with id OBJ_ID_MASK. It is NOT a
+// key that matches nothing: a crafted image can hold a record under it.
+const invalidObjKey = ^uint64(0)
+
+// objKeyHeader packs an object id and a record type into a j_key_t
+// obj_id_and_type. An id above OBJ_ID_MASK would be OR-ed over the type
+// nibble and address a record of another type, so it is never masked or
+// OR-ed: the result is invalidObjKey, a last resort. It is meant to be
+// unreachable, and that holds only while every id reaches here after a
+// refusal: public entry points call checkObjID (ErrObjectID), every id read
+// from an image calls checkImageObjID, and every id this package allocates
+// for a record key comes from nextInodeOID, which is bounded
+// (ErrObjectIDSpace). Container.allocVirtualOID is NOT bounded: it names
+// tree nodes in an object map, never a j_key_t, and must not feed a key
+// (SetXAttrStream once did). It does not panic because a missed site must
+// not become a denial of service.
+func objKeyHeader(id uint64, typ uint8) uint64 {
+	if id&^uint64(objIDMask) != 0 {
+		return invalidObjKey
+	}
+	return id | uint64(typ)<<60
+}
 
 // ErrObjectIDSpace is returned when no file-system object id can be handed
 // out without reusing or wrapping one: apfs_next_obj_id is 0, or the id
@@ -1660,7 +1749,7 @@ func sortLeafEntries(entries []fsLeafKV) {
 // encodeInodeKey serialises a J_INODE_VAL key (j_key_t prefix only).
 func encodeInodeKey(oid uint64) []byte {
 	k := make([]byte, 8)
-	binary.LittleEndian.PutUint64(k, oid|(uint64(jTypeInode)<<60))
+	binary.LittleEndian.PutUint64(k, objKeyHeader(oid, jTypeInode))
 	return k
 }
 
@@ -1775,7 +1864,7 @@ func encodeDirInodeValue(oid, parentID uint64, mode uint16, name string, nchildr
 // logical offset).
 func encodeFileExtentKey(oid, logical uint64) []byte {
 	k := make([]byte, 16)
-	binary.LittleEndian.PutUint64(k[0:8], oid|(uint64(jTypeFileExt)<<60))
+	binary.LittleEndian.PutUint64(k[0:8], objKeyHeader(oid, jTypeFileExt))
 	binary.LittleEndian.PutUint64(k[8:16], logical)
 	return k
 }
@@ -1796,7 +1885,7 @@ func encodeFileExtentValue(length, physBlock uint64) []byte {
 // have an associated dstream id object" otherwise.
 func encodeDStreamIDKey(oid uint64) []byte {
 	k := make([]byte, 8)
-	binary.LittleEndian.PutUint64(k, oid|(uint64(jTypeDStreamID)<<60))
+	binary.LittleEndian.PutUint64(k, objKeyHeader(oid, jTypeDStreamID))
 	return k
 }
 
@@ -1828,7 +1917,7 @@ func encodeDStreamIDValue(refcnt uint32) []byte {
 func encodeDrecKey(parentOID uint64, name string) []byte {
 	tail := append([]byte(name), 0)
 	k := make([]byte, 12+len(tail))
-	binary.LittleEndian.PutUint64(k[0:8], parentOID|(uint64(jTypeDirRec)<<60))
+	binary.LittleEndian.PutUint64(k[0:8], objKeyHeader(parentOID, jTypeDirRec))
 	hash := drecNameHash(name)
 	nameLenAndHash := uint32(len(tail)) | (hash << 10)
 	binary.LittleEndian.PutUint32(k[8:12], nameLenAndHash)

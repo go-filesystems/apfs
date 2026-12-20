@@ -1759,10 +1759,13 @@ func (v *Volume) seekIterChild(parent *btreeNode, r *nodeReader, info *btreeInfo
 // (those records live under different keys in the tree). Use FindInode
 // when full inode information is required.
 func (v *Volume) LookupInodeRecord(oid uint64) (Inode, error) {
+	if err := checkObjID("inode id", oid); err != nil {
+		return Inode{}, err
+	}
 	v.c.mu.RLock()
 	defer v.c.mu.RUnlock()
 	target := make([]byte, 8)
-	binary.LittleEndian.PutUint64(target, oid|(uint64(jTypeInode)<<60))
+	binary.LittleEndian.PutUint64(target, objKeyHeader(oid, jTypeInode))
 	_, val, err := v.lookupFSTreeFirst(target)
 	if err != nil {
 		return Inode{}, err
@@ -1778,10 +1781,13 @@ func (v *Volume) LookupInodeRecord(oid uint64) (Inode, error) {
 // with the given oid. Used by debug helpers; production code should
 // prefer LookupInodeRecord / FindInode.
 func (v *Volume) LookupInodeRawValue(oid uint64) ([]byte, error) {
+	if err := checkObjID("inode id", oid); err != nil {
+		return nil, err
+	}
 	v.c.mu.RLock()
 	defer v.c.mu.RUnlock()
 	target := make([]byte, 8)
-	binary.LittleEndian.PutUint64(target, oid|(uint64(jTypeInode)<<60))
+	binary.LittleEndian.PutUint64(target, objKeyHeader(oid, jTypeInode))
 	_, val, err := v.lookupFSTreeFirst(target)
 	if err != nil {
 		return nil, err
@@ -1828,6 +1834,9 @@ func (v *Volume) DebugWalkInodes(visit func(oid uint64, val []byte)) error {
 // (by compareFSKey) — synthetic test images built with this package's
 // helpers honour that automatically.
 func (v *Volume) FindInode(oid uint64) (Inode, error) {
+	if err := checkObjID("inode id", oid); err != nil {
+		return Inode{}, err
+	}
 	v.c.mu.RLock()
 	defer v.c.mu.RUnlock()
 	var ino Inode
@@ -1870,8 +1879,11 @@ func (v *Volume) FindInode(oid uint64) (Inode, error) {
 		return Inode{}, os.ErrNotExist
 	}
 	if ino.ParentID != 0 {
+		if err := checkImageObjID("inode parent id", ino.ParentID); err != nil {
+			return Inode{}, err
+		}
 		drecTarget := make([]byte, 8)
-		binary.LittleEndian.PutUint64(drecTarget, ino.ParentID|(uint64(jTypeDirRec)<<60))
+		binary.LittleEndian.PutUint64(drecTarget, objKeyHeader(ino.ParentID, jTypeDirRec))
 		err = v.seekAndIterate(drecTarget, func(k, val []byte) (bool, error) {
 			kOID, typ, jerr := jKeyHeader(k)
 			if jerr != nil {

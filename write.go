@@ -42,6 +42,9 @@ import (
 // returns an error when the on-disk inode value has no J_DSTREAM xfield
 // to update (most regular files do).
 func (v *Volume) WriteFile(inode Inode, data []byte) error {
+	if err := checkObjID("inode id", inode.ID); err != nil {
+		return err
+	}
 	v.c.mu.Lock()
 	defer v.c.mu.Unlock()
 	if v.c.w == nil {
@@ -71,7 +74,7 @@ func (v *Volume) WriteFile(inode Inode, data []byte) error {
 // loaded.
 func (v *Volume) updateInodeSizeOnDisk(oid uint64, newSize uint64) error {
 	target := make([]byte, 8)
-	binary.LittleEndian.PutUint64(target, oid|(uint64(jTypeInode)<<60))
+	binary.LittleEndian.PutUint64(target, objKeyHeader(oid, jTypeInode))
 	paddr, leafBytes, entryIdx, err := v.findFSTreeLeafForKey(target)
 	if err != nil {
 		return fmt.Errorf("apfs: WriteFile: locate inode %d in FS-tree: %w", oid, err)
@@ -298,6 +301,9 @@ func (v *Volume) findFSTreeLeafForKeyAt(n *btreeNode, info *btreeInfo, paddr uin
 // on-disk layout will silently corrupt unrelated blocks. Read first,
 // write second, in the same session, with no intervening mutation.
 func (v *Volume) WriteFileInPlace(inode Inode, data []byte) error {
+	if err := checkObjID("inode id", inode.ID); err != nil {
+		return err
+	}
 	v.c.mu.Lock()
 	defer v.c.mu.Unlock()
 	return v.writeFileInPlaceLocked(inode, data)

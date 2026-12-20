@@ -45,6 +45,9 @@ import (
 // existing embedded xattr of the same name is rejected — call
 // SetXAttr (or delete first) for that case.
 func (v *Volume) SetXAttrStream(targetOID uint64, name string, payload []byte) error {
+	if err := checkObjID("inode id", targetOID); err != nil {
+		return err
+	}
 	v.c.mu.Lock()
 	defer v.c.mu.Unlock()
 	if v.c.w == nil {
@@ -72,6 +75,14 @@ func (v *Volume) SetXAttrStream(targetOID uint64, name string, payload []byte) e
 		leafXID = defaultFormatXID
 	}
 
+	// 1. xattr_obj_id is a file-system object id (it keys the J_FILE_EXTENT
+	//    and J_DSTREAM_ID records), so it comes from the bounded per-volume
+	//    counter (v.nextInodeOID), never from the container's unbounded
+	//    virtual-oid pool. It is drawn once every lookup and validation has
+	//    passed (the draw persists the counter) and before the old extent of
+	//    a replaced xattr is freed, so any refusal leaves the image intact.
+	var xattrObjID uint64
+
 	// 0. Look up any existing xattr by (targetOID, name). If it's a
 	//    stream xattr, schedule its storage for removal (old extent,
 	//    extent-ref, J_FILE_EXTENT, J_DSTREAM_ID). The new J_XATTR
@@ -94,6 +105,9 @@ func (v *Volume) SetXAttrStream(targetOID uint64, name string, payload []byte) e
 			return fmt.Errorf("apfs: SetXAttrStream: stream xattr val too short")
 		}
 		oldXattrObjID := binary.LittleEndian.Uint64(oldXVal[4:12])
+		if err := checkImageObjID("old xattr stream object id", oldXattrObjID); err != nil {
+			return err
+		}
 		// Find the old J_FILE_EXTENT under oldXattrObjID.
 		oldExtKey := encodeFileExtentKey(oldXattrObjID, 0)
 		_, oldExtVal, eerr := v.lookupFSTreeFirst(oldExtKey)
@@ -105,6 +119,10 @@ func (v *Volume) SetXAttrStream(targetOID uint64, name string, payload []byte) e
 			return fmt.Errorf("apfs: SetXAttrStream: decode old extent")
 		}
 		oldBlocks := (oldExt.length + bs - 1) / bs
+		var aerr error
+		if xattrObjID, aerr = v.nextInodeOID(); aerr != nil {
+			return aerr
+		}
 		freed, err := v.removeExtentRefRecord(oldExt.physBlock)
 		if err != nil {
 			return fmt.Errorf("apfs: SetXAttrStream: remove old extent-ref: %w", err)
@@ -118,10 +136,12 @@ func (v *Volume) SetXAttrStream(targetOID uint64, name string, payload []byte) e
 			}
 		}
 		toRemoveKeys = append(toRemoveKeys, oldExtKey, encodeDStreamIDKey(oldXattrObjID))
+	} else {
+		var aerr error
+		if xattrObjID, aerr = v.nextInodeOID(); aerr != nil {
+			return aerr
+		}
 	}
-
-	// 1. Allocate xattr_obj_id (virtual; from the container's OID pool).
-	xattrObjID := v.c.allocVirtualOID()
 
 	// 2. Allocate + write the payload extent.
 	extLen := uint64(len(payload))

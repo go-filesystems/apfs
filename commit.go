@@ -323,7 +323,14 @@ func (c *Container) refreshAPSBNextObjID(bs uint64) error {
 				switch typ {
 				case jTypeSibLink:
 					if len(k) >= 16 {
+						// A raw 64-bit field, not a masked j_key_t id: bound it
+						// before it reaches highest so the +1 below cannot wrap.
 						sibID := binary.LittleEndian.Uint64(k[8:16])
+						// Clamped to the mark, not refused here: the counter check
+						// below refuses highest+1 > mark with ErrObjectIDSpace.
+						if sibID > systemObjIDMark {
+							sibID = systemObjIDMark
+						}
 						if sibID > highest {
 							highest = sibID
 						}
@@ -374,7 +381,9 @@ func (c *Container) refreshAPSBNextObjID(bs uint64) error {
 				return fmt.Errorf("apfs: commit: scan FS-tree: %w", terr)
 			}
 		}
-		// highest comes from j_key_t ids, which are 60 bits wide, so +1 cannot wrap.
+		// highest is at most OBJ_ID_MASK (a j_key_t id is 60 bits wide) or, for a
+		// J_SIBLING_LINK sibling id, at most SYSTEM_OBJ_ID_MARK (bounded above),
+		// so +1 cannot wrap.
 		next := highest + 1
 		// The counter only ever moves up: an allocation that left no
 		// inode behind (a deleted file, an xattr stream) still consumed
