@@ -63,6 +63,7 @@ func TestSetXAttrStreamRefusesUntrustworthyOldRecords(t *testing.T) {
 		{"value shorter than flags+length", []byte{1, 0}, nil, "existing xattr val too short"},
 		{"embedded xattr", []byte{0, 0, 2, 0, 'a', 'b'}, nil, "already exists as an embedded xattr"},
 		{"stream flag, no object id", []byte{byte(xattrFlagDataStream), 0, 8, 0, 1, 2, 3, 4}, nil, "stream xattr val too short"},
+		{"stored stream id out of range", encodeXattrStreamValue(0xfff0000000000000, 5000, 8192), nil, "does not fit OBJ_ID_MASK"},
 		{"old extent record absent", encodeXattrStreamValue(streamID, 5000, 8192), nil, "lookup old extent"},
 		{"old extent record undecodable", encodeXattrStreamValue(streamID, 5000, 8192),
 			func(t *testing.T, v *Volume) { injectFSRecord(t, v, extKey, []byte{1, 2, 3}) }, "decode old extent"},
@@ -149,6 +150,47 @@ func TestSetXAttrStreamRegistrationFailureReleasesNewExtent(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// onWriteHook runs hook just before the first write that lands at off.
+type onWriteHook struct {
+	inner containerWriter
+	off   int64
+	hook  func()
+	done  bool
+}
+
+func (f *onWriteHook) WriteAt(p []byte, off int64) (int, error) {
+	if off == f.off && !f.done {
+		f.done = true
+		f.hook()
+	}
+	return f.inner.WriteAt(p, off)
+}
+
+// A root leaf that cannot be read back when the tree is rewritten is
+// reported. The node is damaged after the extent was registered, which is
+// the last point before the tree rewrite.
+func TestSetXAttrStreamReportsUnreadableRootLeaf(t *testing.T) {
+	c, v := auditFreshVolume(t)
+	f, err := v.CreateFile(2, "f", []byte("x"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !v.rootNode.IsLeaf() {
+		t.Fatal("fixture root is not a leaf")
+	}
+	hook := &onWriteHook{inner: c.w, off: int64(v.apsb.extentRefOID * v.physicalBlockSize()),
+		hook: func() { v.rootNode.nKeys = 5000 }}
+	c.w = hook
+	err = v.SetXAttrStream(f, "user.s", bytes.Repeat([]byte{3}, 5000))
+	c.w = hook.inner
+	if !hook.done {
+		t.Fatal("the extent-ref write never happened")
+	}
+	if err == nil {
+		t.Fatal("SetXAttrStream succeeded on an unreadable root leaf")
 	}
 }
 
