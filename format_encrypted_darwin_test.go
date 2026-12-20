@@ -65,7 +65,7 @@ func TestCompatFDE_FormatContainerEncrypted_HdiutilAttach(t *testing.T) {
 			// of how far hdiutil gets, and the "doesn't mount yet"
 			// outcome is informative on its own.
 			t.Logf("hdiutil attach -stdinpass rejected our encrypted container:\n%s", res.out)
-			t.Skip("F-2: hdiutil rejection captured (expected for the current iteration)")
+			skipUnlessJudging(t, "F-2: hdiutil rejection captured (expected for the current iteration)")
 			return
 		}
 		t.Logf("hdiutil attach succeeded:\n%s", res.out)
@@ -151,7 +151,7 @@ func TestCompatFDE_FormatContainerEncryptedGPT_HdiutilAttach(t *testing.T) {
 	case res := <-doneCh:
 		if res.err != nil {
 			t.Logf("hdiutil attach (GPT-wrapped encrypted): %v\n%s", res.err, res.out)
-			t.Skip("F-2 GPT smoke test: hdiutil rejection captured")
+			skipUnlessJudging(t, "F-2 GPT smoke test: hdiutil rejection captured")
 			return
 		}
 		t.Logf("hdiutil attach (GPT-wrapped encrypted) output:\n%s", res.out)
@@ -169,10 +169,17 @@ func TestCompatFDE_FormatContainerEncryptedGPT_HdiutilAttach(t *testing.T) {
 		}
 	case <-time.After(15 * time.Second):
 		_ = cmd.Process.Kill()
-		t.Skip("F-2 GPT smoke test: hdiutil attach -stdinpass timed out")
-	case <-time.After(15 * time.Second):
-		// Hung on stdin or password prompt. Kill and skip.
-		_ = cmd.Process.Kill()
-		t.Skip("F-2: hdiutil attach -stdinpass timed out — likely a passphrase-prompt issue")
+		skipUnlessJudging(t, "F-2 GPT smoke test: hdiutil attach -stdinpass timed out")
 	}
+}
+
+// skipUnlessJudging skips with msg, except on a lane that promised hdiutil
+// works (APFS_REQUIRE_HDIUTIL set, see mustJudge): there an hdiutil rejection
+// or hang is a failure of this package written as a skip, so it fails.
+func skipUnlessJudging(t *testing.T, msg string) {
+	t.Helper()
+	if mustJudge() {
+		t.Fatalf("APFS_REQUIRE_HDIUTIL is set but: %s", msg)
+	}
+	t.Skip(msg)
 }

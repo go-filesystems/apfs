@@ -111,13 +111,17 @@ func TestDecmpfsLZVNInline_RealRoundTrip(t *testing.T) {
 // TestDecompressDecmpfs_Type7_LZVN exercises the public
 // decompressDecmpfs entry for type 7 (LZVN inline).
 func TestDecompressDecmpfs_Type7_LZVN_RoundTrip(t *testing.T) {
-	original := []byte("LZVN-via-public-entrypoint-with-some-repetition-aaa-bbb-aaa-bbb")
+	// Long single-byte runs make the encoder emit a bvxn (LZVN) block; a
+	// prose string with scattered repeats made it pick another block type,
+	// which silently skipped this test everywhere. The encoder is
+	// deterministic, so a different block type is a regression: fail.
+	original := []byte("dddddddddddddddd-eeeeeeeeeeeeeeee-ffffffffffffffff")
 	compressed, err := lzfse.Compress(original)
 	if err != nil {
 		t.Fatalf("lzfse.Compress: %v", err)
 	}
 	if len(compressed) < 16 || string(compressed[:4]) != "bvxn" {
-		t.Skip("encoder didn't pick bvxn for this input")
+		t.Fatalf("encoder did not pick bvxn for this input (got %d bytes, head %q)", len(compressed), compressed[:min(4, len(compressed))])
 	}
 	nPayload := binary.LittleEndian.Uint32(compressed[8:12])
 	rawBody := compressed[12 : 12+nPayload]
