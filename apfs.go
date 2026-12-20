@@ -17,6 +17,7 @@ import (
 	"regexp"
 	"runtime"
 	"strings"
+	"time"
 
 	filesystem "github.com/go-filesystems/interface"
 )
@@ -170,6 +171,41 @@ func openContainerAsFilesystemOpts(path string, passphrase []byte, opts Options)
 	return &driver{c: c, v: v}, nil
 }
 
+// hdiutilRun runs hdiutil; replaceable by tests.
+var hdiutilRun = func(args ...string) ([]byte, error) {
+	return exec.Command("hdiutil", args...).CombinedOutput()
+}
+
+// hdiutilBackoff is the pause before retry n (1-based); replaceable by tests.
+var hdiutilBackoff = func(n int) { time.Sleep(time.Duration(n) * time.Second) }
+
+const (
+	hdiutilCreateAttempts = 4
+	hdiutilBusy           = "Resource busy"
+)
+
+// hdiutilCreate runs `hdiutil create` and retries, a bounded number of times,
+// on exactly "Resource busy": hdiutil reports it transiently while the device
+// of a just-detached image is still being released (seen once on the macOS CI
+// runner, apfs main run 50569436097, while the same tree had passed). The
+// partial output file is removed between attempts. Any other error is
+// returned at once; after the last attempt the last error is returned.
+func hdiutilCreate(path string, args []string) ([]byte, error) {
+	var out []byte
+	var err error
+	for n := 1; n <= hdiutilCreateAttempts; n++ {
+		out, err = hdiutilRun(args...)
+		if err == nil || !strings.Contains(string(out), hdiutilBusy) {
+			return out, err
+		}
+		if n < hdiutilCreateAttempts {
+			_ = os.Remove(path)
+			hdiutilBackoff(n)
+		}
+	}
+	return out, err
+}
+
 // FormatAppleDmg creates a real Apple DMG formatted as APFS using `hdiutil`.
 // This is used by diskimage on macOS to produce images mountable by native tools.
 func FormatAppleDmg(path string, sizeBytes int64, cfg FormatConfig) error {
@@ -186,7 +222,7 @@ func FormatAppleDmg(path string, sizeBytes int64, cfg FormatConfig) error {
 		label = "APFS"
 	}
 	args := []string{"create", "-size", sizeArg, "-fs", "APFS", "-volname", label, "-ov", "-format", "UDRW", "-srcfolder", tmpDir, path}
-	out, err := exec.Command("hdiutil", args...).CombinedOutput()
+	out, err := hdiutilCreate(path, args)
 	if err != nil {
 		return fmt.Errorf("apfs: hdiutil create failed: %v: %s", err, strings.TrimSpace(string(out)))
 	}
