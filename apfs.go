@@ -237,10 +237,7 @@ func FormatAppleDmg(path string, sizeBytes int64, cfg FormatConfig) error {
 		return fmt.Errorf("apfs: no device found after attach")
 	}
 	if out, err = exec.Command("diskutil", "eraseVolume", "APFS", label, dev).CombinedOutput(); err == nil {
-		if err := hdiutilDetach(dev); err != nil {
-			return fmt.Errorf("apfs: detach %s: %w", dev, err)
-		}
-		return nil
+		return detachNamed(dev)
 	}
 	out, err = exec.Command("diskutil", "apfs", "createContainer", dev).CombinedOutput()
 	if err != nil {
@@ -256,10 +253,7 @@ func FormatAppleDmg(path string, sizeBytes int64, cfg FormatConfig) error {
 	if err != nil {
 		return fmt.Errorf("apfs: diskutil addVolume failed: %v: %s", err, strings.TrimSpace(string(out)))
 	}
-	if err := hdiutilDetach(container); err != nil {
-		return fmt.Errorf("apfs: detach %s: %w", container, err)
-	}
-	return nil
+	return detachNamed(container)
 }
 
 // attachImage mounts imagePath via hdiutil and returns the mountpoint
@@ -386,14 +380,22 @@ func hdiutilDetach(dev string) error {
 	return err
 }
 
+// detachNamed is hdiutilDetach with the device named in the error.
+func detachNamed(dev string) error {
+	if err := hdiutilDetach(dev); err != nil {
+		return fmt.Errorf("apfs: detach %s: %w", dev, err)
+	}
+	return nil
+}
+
 // detachImage detaches dev and removes the mountpoint directory. The
 // mountpoint is removed only after a successful detach: removing it while the
 // image is still mounted would delete the image's files. A failure names the
 // device.
 func detachImage(dev, mountpoint string) error {
 	if dev != "" {
-		if err := hdiutilDetach(dev); err != nil {
-			return fmt.Errorf("apfs: detach %s: %w", dev, err)
+		if err := detachNamed(dev); err != nil {
+			return err
 		}
 	}
 	if mountpoint != "" {
