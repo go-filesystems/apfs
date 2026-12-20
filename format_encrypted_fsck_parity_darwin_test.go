@@ -102,7 +102,7 @@ func fsckEncrypted(t *testing.T, imagePath, passphrase string) fsckEncryptedResu
 		t.Fatalf("hdiutil attach: %v\n%s", err, out)
 	}
 	dev := parseHdiutilAttachContainer(t, out)
-	defer exec.Command("hdiutil", "detach", "-force", dev).Run()
+	defer detachOrFail(t, dev)
 
 	cmd := exec.Command("fsck_apfs", "-nld", "-F", "-r", "0", "-E", "-", dev)
 	cmd.Stdin = strings.NewReader(passphrase + "\n")

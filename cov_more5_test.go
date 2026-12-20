@@ -89,14 +89,14 @@ func TestDecmpfsLZVNInline_RealRoundTrip(t *testing.T) {
 		t.Fatalf("lzfse.Compress: %v", err)
 	}
 	if len(compressed) < 16 {
-		t.Skipf("compressed too short (%d) — encoder used a different layout", len(compressed))
+		t.Fatalf("compressed too short (%d) — encoder used a different layout", len(compressed))
 	}
 	if string(compressed[:4]) != "bvxn" {
-		t.Skipf("encoder picked block type %q rather than bvxn", compressed[:4])
+		t.Fatalf("encoder picked block type %q rather than bvxn", compressed[:4])
 	}
 	nPayload := binary.LittleEndian.Uint32(compressed[8:12])
 	if int(nPayload) > len(compressed)-12 {
-		t.Skipf("bvxn payload length %d exceeds buffer (%d)", nPayload, len(compressed)-12)
+		t.Fatalf("bvxn payload length %d exceeds buffer (%d)", nPayload, len(compressed)-12)
 	}
 	rawBody := compressed[12 : 12+nPayload]
 	got, err := decmpfsLZVNInline(rawBody, uint64(len(original)))

@@ -87,7 +87,7 @@ func TestCompatNative_KextReadsOurCompressedFiles(t *testing.T) {
 			t.Fatalf("hdiutil attach (fsck pass): %v\n%s", err, out)
 		}
 		dev := parseHdiutilAttachContainer(t, out)
-		defer exec.Command("hdiutil", "detach", "-force", dev).Run()
+		defer detachOrFail(t, dev)
 		fsckOut, fsckErr := exec.Command("fsck_apfs", "-n", dev).CombinedOutput()
 		if fsckErr != nil {
 			t.Fatalf("fsck_apfs -n on compressed container failed: %v\n%s", fsckErr, fsckOut)
@@ -108,7 +108,7 @@ func TestCompatNative_KextReadsOurCompressedFiles(t *testing.T) {
 		t.Fatalf("hdiutil attach (mount pass): %v\n%s", err, out)
 	}
 	containerDev := parseHdiutilAttachContainer(t, out)
-	t.Cleanup(func() { exec.Command("hdiutil", "detach", "-force", containerDev).Run() })
+	t.Cleanup(func() { detachOrFail(t, containerDev) })
 
 	volDev := containerDev + "s1"
 	mnt := t.TempDir()

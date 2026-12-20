@@ -44,7 +44,7 @@ func TestProbe_AppleMultiLevelOMAP(t *testing.T) {
 	containerDev := parseHdiutilAttachContainer(t, out)
 	t.Logf("hdiutil attach output:\n%s", out)
 	t.Logf("parsed containerDev = %q", containerDev)
-	t.Cleanup(func() { exec.Command("hdiutil", "detach", "-force", containerDev).Run() })
+	t.Cleanup(func() { detachOrFail(t, containerDev) })
 
 	volDev := containerDev + "s1"
 	t.Logf("trying mount_apfs %q", volDev)

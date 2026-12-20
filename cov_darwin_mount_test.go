@@ -4,11 +4,13 @@ package filesystem_apfs
 
 import (
 	"bytes"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // requireHdiutil skips the test if hdiutil is unavailable on this
@@ -32,6 +34,41 @@ func requireHdiutil(t *testing.T) {
 // defects, and a defect must never leave through the door marked "not
 // applicable here".
 func mustJudge() bool { return os.Getenv("APFS_REQUIRE_HDIUTIL") != "" }
+
+// detachErr runs `hdiutil detach -force dev` and reports why it could not.
+//
+// A device that is not a /dev/disk node (the pre-#82 parser produced
+// "hdiutil:" from the deprecation line) is an error, not something to hand to
+// hdiutil. A detach that fails is retried, then judged by whether the node is
+// still there: a node that is gone means an earlier explicit detach won, so
+// the call is idempotent.
+func detachErr(dev string) error {
+	if !strings.HasPrefix(dev, "/dev/disk") {
+		return fmt.Errorf("refusing to detach %q: not a /dev/disk node", dev)
+	}
+	var out []byte
+	var err error
+	for i := 0; i < 3; i++ {
+		out, err = exec.Command("hdiutil", "detach", "-force", dev).CombinedOutput()
+		if err == nil {
+			return nil
+		}
+		if _, serr := os.Stat(dev); serr != nil {
+			return nil
+		}
+		time.Sleep(time.Second)
+	}
+	return fmt.Errorf("hdiutil detach -force %s: %v: %s", dev, err, bytes.TrimSpace(out))
+}
+
+// detachOrFail detaches dev and fails the test if the image stays attached,
+// instead of leaking it silently.
+func detachOrFail(t *testing.T, dev string) {
+	t.Helper()
+	if err := detachErr(dev); err != nil {
+		t.Errorf("image leaked: %v", err)
+	}
+}
 
 // TestApfsFS_MountMode_FullRoundTrip creates a real APFS DMG via
 // hdiutil, opens it (which triggers the darwin mount-mode branch
@@ -216,8 +253,10 @@ func TestFormatAppleDmg_Sizes(t *testing.T) {
 	for _, sz := range []int64{4 << 20, 8 << 20} {
 		path := filepath.Join(dir, "fmt.dmg")
 		if err := FormatAppleDmg(path, sz, FormatConfig{Label: "FmtSize"}); err != nil {
-			// Some sandboxed CIs reject hdiutil — log and continue.
-			if strings.Contains(err.Error(), "hdiutil") {
+			// Some sandboxed hosts reject hdiutil — log and continue,
+			// unless this lane judges (APFS_REQUIRE_HDIUTIL): there a
+			// failing hdiutil is a failure, not a pass.
+			if strings.Contains(err.Error(), "hdiutil") && !mustJudge() {
 				t.Logf("FormatAppleDmg %d MB: %v (host limitation)", sz>>20, err)
 			} else {
 				t.Errorf("FormatAppleDmg %d MB: %v", sz>>20, err)
