@@ -103,7 +103,9 @@ jobs:
       - name: Test, with the fsck_apfs compat tests (darwin_compat)
         env:
           APFS_REQUIRE_HDIUTIL: "1"
-        run: CGO_ENABLED=0 go test -tags darwin_compat -count=1 -v ./...
+        # -timeout: this step measured 317 s against go test's 10 min default;
+        # 25m leaves margin for a slow shared macOS runner.
+        run: CGO_ENABLED=0 go test -tags darwin_compat -count=1 -v -timeout 25m ./...
 
   # gated behind testing.Short() in the test sources. These jobs run
   # with `-test.short`, so they genuinely execute + pass the core
