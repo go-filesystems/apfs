@@ -231,14 +231,15 @@ func FormatAppleDmg(path string, sizeBytes int64, cfg FormatConfig) error {
 		return fmt.Errorf("apfs: attach failed after create: %v: %s", aerr, strings.TrimSpace(string(out)))
 	}
 	if mp != "" {
-		_ = detachImage(dev, mp)
-		return nil
+		return detachImage(dev, mp)
 	}
 	if dev == "" {
 		return fmt.Errorf("apfs: no device found after attach")
 	}
 	if out, err = exec.Command("diskutil", "eraseVolume", "APFS", label, dev).CombinedOutput(); err == nil {
-		_ = exec.Command("hdiutil", "detach", "-force", dev).Run()
+		if err := hdiutilDetach(dev); err != nil {
+			return fmt.Errorf("apfs: detach %s: %w", dev, err)
+		}
 		return nil
 	}
 	out, err = exec.Command("diskutil", "apfs", "createContainer", dev).CombinedOutput()
@@ -255,7 +256,9 @@ func FormatAppleDmg(path string, sizeBytes int64, cfg FormatConfig) error {
 	if err != nil {
 		return fmt.Errorf("apfs: diskutil addVolume failed: %v: %s", err, strings.TrimSpace(string(out)))
 	}
-	_ = exec.Command("hdiutil", "detach", "-force", container).Run()
+	if err := hdiutilDetach(container); err != nil {
+		return fmt.Errorf("apfs: detach %s: %w", container, err)
+	}
 	return nil
 }
 
@@ -344,9 +347,54 @@ func attachImage(imagePath string) (string, string, error) {
 	return "", "", fmt.Errorf("apfs: hdiutil attach output parse failed: %s", strings.TrimSpace(string(out)))
 }
 
+const hdiutilDetachAttempts = 4
+
+// devExists reports whether the device node is still there; replaceable by
+// tests.
+var devExists = func(dev string) bool {
+	_, err := os.Stat(dev)
+	return err == nil
+}
+
+// hdiutilDetach detaches dev. The first attempts are plain `hdiutil detach`,
+// which refuses while the volume is in use and so never discards data that is
+// not yet flushed; "Resource busy" is retried with a backoff. Only the LAST
+// attempt adds -force, because by then the image has had the whole backoff
+// (1+2+3 s) to flush and an image that stays attached forever is worse than a
+// forced detach of one that is only slow to release. Any other error is
+// returned at once. A device node that is gone counts as detached.
+func hdiutilDetach(dev string) error {
+	var err error
+	for n := 1; n <= hdiutilDetachAttempts; n++ {
+		args := []string{"detach", dev}
+		if n == hdiutilDetachAttempts {
+			args = []string{"detach", "-force", dev}
+		}
+		var out []byte
+		out, err = hdiutilRun(args...)
+		if err == nil || !devExists(dev) {
+			return nil
+		}
+		err = fmt.Errorf("%v: %s", err, strings.TrimSpace(string(out)))
+		if !strings.Contains(string(out), hdiutilBusy) {
+			return err
+		}
+		if n < hdiutilDetachAttempts {
+			hdiutilBackoff(n)
+		}
+	}
+	return err
+}
+
+// detachImage detaches dev and removes the mountpoint directory. The
+// mountpoint is removed only after a successful detach: removing it while the
+// image is still mounted would delete the image's files. A failure names the
+// device.
 func detachImage(dev, mountpoint string) error {
 	if dev != "" {
-		exec.Command("hdiutil", "detach", "-force", dev).Run()
+		if err := hdiutilDetach(dev); err != nil {
+			return fmt.Errorf("apfs: detach %s: %w", dev, err)
+		}
 	}
 	if mountpoint != "" {
 		os.RemoveAll(mountpoint)
