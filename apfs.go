@@ -236,10 +236,10 @@ func FormatAppleDmg(path string, sizeBytes int64, cfg FormatConfig) error {
 	if dev == "" {
 		return fmt.Errorf("apfs: no device found after attach")
 	}
-	if out, err = exec.Command("diskutil", "eraseVolume", "APFS", label, dev).CombinedOutput(); err == nil {
+	if out, err = diskutilRun("eraseVolume", "APFS", label, dev); err == nil {
 		return detachNamed(dev)
 	}
-	out, err = exec.Command("diskutil", "apfs", "createContainer", dev).CombinedOutput()
+	out, err = diskutilRun("apfs", "createContainer", dev)
 	if err != nil {
 		return fmt.Errorf("apfs: diskutil format failed: %v: %s", err, strings.TrimSpace(string(out)))
 	}
@@ -249,16 +249,24 @@ func FormatAppleDmg(path string, sizeBytes int64, cfg FormatConfig) error {
 	if container == "" {
 		container = dev
 	}
-	out, err = exec.Command("diskutil", "apfs", "addVolume", container, "APFS", label).CombinedOutput()
+	out, err = diskutilRun("apfs", "addVolume", container, "APFS", label)
 	if err != nil {
 		return fmt.Errorf("apfs: diskutil addVolume failed: %v: %s", err, strings.TrimSpace(string(out)))
 	}
 	return detachNamed(container)
 }
 
+// diskutilRun runs diskutil; replaceable by tests.
+var diskutilRun = func(args ...string) ([]byte, error) {
+	return exec.Command("diskutil", args...).CombinedOutput()
+}
+
 // attachImage mounts imagePath via hdiutil and returns the mountpoint
-// + device node. Used by Open's darwin fallback.
-func attachImage(imagePath string) (string, string, error) {
+// + device node. Used by Open's darwin fallback. A variable so tests can
+// force each path of FormatAppleDmg.
+var attachImage = attachImageHdiutil
+
+func attachImageHdiutil(imagePath string) (string, string, error) {
 	cmd := exec.Command("hdiutil", "attach", "-plist", "-nobrowse", "-noautoopen", "-readwrite", imagePath)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
