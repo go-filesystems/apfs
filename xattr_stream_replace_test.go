@@ -39,30 +39,8 @@ type allocState struct {
 
 func renderExtRef(t *testing.T, c *Container, v *Volume) string {
 	t.Helper()
-	if v.apsb == nil || v.apsb.extentRefOID == 0 {
-		return ""
-	}
-	raw, err := c.readBlock(v.apsb.extentRefOID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	node, err := readBTreeNode(raw)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !node.IsLeaf() {
-		t.Fatal("fixture extent-ref tree is not a leaf")
-	}
-	info, err := readRootBTreeInfo(raw)
-	if err != nil {
-		t.Fatal(err)
-	}
-	ents, err := readAllLeafEntries(node, info)
-	if err != nil {
-		t.Fatal(err)
-	}
 	var sb strings.Builder
-	for _, e := range ents {
+	for _, e := range extRefEntries(t, c, v) {
 		fmt.Fprintf(&sb, "%x=%x;", e.key, e.val)
 	}
 	return sb.String()

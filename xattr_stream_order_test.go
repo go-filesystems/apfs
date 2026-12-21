@@ -1,0 +1,377 @@
+package filesystem_apfs
+
+import (
+	"bytes"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// extRefEntries returns the extent-ref tree's records (the fixtures keep it a
+// single leaf).
+func extRefEntries(t *testing.T, c *Container, v *Volume) []fsLeafKV {
+	t.Helper()
+	if v.apsb == nil || v.apsb.extentRefOID == 0 {
+		return nil
+	}
+	rootRaw, err := c.readBlock(v.apsb.extentRefOID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, err := readRootBTreeInfo(rootRaw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return collectExtentRef(t, c, v.apsb.extentRefOID, info)
+}
+
+// collectExtentRef returns the leaf records under paddr; info is the root's
+// btree_info, which gives the key and value shape of every node.
+func collectExtentRef(t *testing.T, c *Container, paddr uint64, info *btreeInfo) []fsLeafKV {
+	t.Helper()
+	raw, err := c.readBlock(paddr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	node, err := readBTreeNode(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if node.IsLeaf() {
+		ents, err := readAllLeafEntries(node, info)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ents
+	}
+	kids, err := readExtentRefInternalEntries(node, raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []fsLeafKV
+	for _, k := range kids {
+		out = append(out, collectExtentRef(t, c, k.childPaddr, info)...)
+	}
+	return out
+}
+
+func blockMarkedAllocated(t *testing.T, c *Container, block uint64) bool {
+	t.Helper()
+	loc, err := c.locateChunkZero()
+	if err != nil || loc == nil {
+		t.Fatalf("locateChunkZero: %v", err)
+	}
+	i := block - loc.chunkAddr
+	return loc.bitmap[i/8]&(1<<(i%8)) != 0
+}
+
+// freedButReferenced lists every extent-ref record whose blocks the bitmap
+// reports free: a record must never outlive the allocation it describes.
+func freedButReferenced(t *testing.T, c *Container, v *Volume) []string {
+	t.Helper()
+	var bad []string
+	for _, e := range extRefEntries(t, c, v) {
+		first := decodePhysExtKey(e.key)
+		if len(e.val) < 8 {
+			continue
+		}
+		n := binary.LittleEndian.Uint64(e.val[0:8]) & ((uint64(1) << 60) - 1)
+		for b := first; b < first+n; b++ {
+			if !blockMarkedAllocated(t, c, b) {
+				bad = append(bad, fmt.Sprintf("block %d of the extent at %d", b, first))
+			}
+		}
+	}
+	return bad
+}
+
+func openImageCopy(t *testing.T, raw []byte, p string) (*Container, *Volume) {
+	t.Helper()
+	if err := os.WriteFile(p, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return reopenImage(t, p)
+}
+
+func reopenImage(t *testing.T, p string) (*Container, *Volume) {
+	t.Helper()
+	c, err := OpenContainerRW(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v, err := c.OpenVolume(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c, v
+}
+
+// streamImageWithTail builds an image of a multi-level FS tree holding `head`
+// files, then the target file carrying the 5000-byte stream xattr "user.s",
+// then `tail` more files.
+func streamImageWithTail(t *testing.T, head, tail int, name string) ([]byte, uint64) {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "base.apfs")
+	if err := os.WriteFile(path, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := FormatContainer(path, 1<<23, "ST"); err != nil {
+		t.Fatal(err)
+	}
+	c, v := reopenImage(t, path)
+	mk := func(i int) uint64 {
+		oid, err := v.CreateFile(2, fmt.Sprintf("f%05d-%s", i, "nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn"), []byte("x"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return oid
+	}
+	for i := 0; i < head; i++ {
+		mk(i)
+	}
+	target := mk(head)
+	if err := v.SetXAttrStream(target, name, bytes.Repeat([]byte{1}, 5000)); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < tail; i++ {
+		mk(head + 1 + i)
+	}
+	if v.rootNode.IsLeaf() {
+		t.Fatal("the FS tree is a single leaf")
+	}
+	if err := c.Close(); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return raw, target
+}
+
+// A replace that the allocator refuses part-way through (the new extent fits
+// but a tree node the insert needs does not) leaves the OLD xattr readable
+// and the accounting as it was, over many free-space limits and several tree
+// shapes; a later replace then works. (The old extent and stream records used
+// to be removed before the new ones went in, so a refused leaf split lost the
+// xattr: it read as 0 bytes with no error.)
+func TestSetXAttrStreamReplaceRefusedMidTreeKeepsOldStream(t *testing.T) {
+	old := bytes.Repeat([]byte{1}, 5000)
+	next := bytes.Repeat([]byte{2}, 6000)
+	refusals, nodeRefusals := 0, 0
+	// The new stream's records carry the highest object id, so they land in the
+	// rightmost leaf. Files created after the target set how full that leaf is:
+	// some shapes need a leaf split for the three new records.
+	// The attribute name's length changes the size of the new xattr record, which
+	// moves the point at which the rightmost leaf needs a split.
+	for pad := 0; pad < 16; pad++ {
+		name := "user.s" + strings.Repeat("n", pad)
+		for filler := 0; filler < 30; filler++ {
+			sweepRefusedReplace(t, name, filler, old, next, &refusals, &nodeRefusals)
+		}
+	}
+	if refusals == 0 || nodeRefusals == 0 {
+		t.Fatalf("refusals=%d, of which a refused tree node: %d; the sweep proves nothing", refusals, nodeRefusals)
+	}
+}
+
+func sweepRefusedReplace(t *testing.T, name string, filler int, old, next []byte, refusals, nodeRefusals *int) {
+	{
+		raw, target := streamImageWithTail(t, 150, filler, name)
+		p := filepath.Join(t.TempDir(), "run.apfs")
+
+		// the highest block a successful replace touches
+		c, v := openImageCopy(t, raw, p)
+		pre := readAllocState(t, c, v)
+		preExt := map[string]bool{}
+		for _, e := range extRefEntries(t, c, v) {
+			preExt[string(e.key)] = true
+		}
+		if err := v.SetXAttrStream(target, name, next); err != nil {
+			t.Fatal(err)
+		}
+		end := v.allocCursor
+		realCount := c.sb.blockCount
+		post := readAllocState(t, c, v)
+		// The blocks the replace took: the new extent, plus any tree node.
+		var extFirst, extLen uint64
+		for _, e := range extRefEntries(t, c, v) {
+			if !preExt[string(e.key)] {
+				extFirst = decodePhysExtKey(e.key)
+				extLen = binary.LittleEndian.Uint64(e.val[0:8]) & ((uint64(1) << 60) - 1)
+			}
+		}
+		var nodeBlocks []uint64
+		maxNew := uint64(0)
+		for b := uint64(0); b < realCount && b/8 < uint64(len(post.bitmap)); b++ {
+			was := pre.bitmap[b/8]&(1<<(b%8)) != 0
+			is := post.bitmap[b/8]&(1<<(b%8)) != 0
+			if is && !was {
+				maxNew = b
+				if b < extFirst || b >= extFirst+extLen {
+					nodeBlocks = append(nodeBlocks, b)
+				}
+			}
+		}
+		c.Close()
+
+		// k < 3: cut the container just under the highest block the replace
+		// touched. k >= 3: give the replace the extent's blocks and at most ONE of
+		// the tree nodes it took (nodeBlocks[k-4]; none for k == 3), and pin the
+		// others, so that the node allocation of each tree in turn is refused.
+		for k := uint64(0); k < 4+uint64(len(nodeBlocks)); k++ {
+			t.Run(fmt.Sprintf("%s/filler=%d/limit=end-%d", name, filler, k), func(t *testing.T) {
+				c, v := openImageCopy(t, raw, p)
+				limit := end - k
+				if k >= 3 {
+					for i, b := range nodeBlocks {
+						if k >= 4 && uint64(i) == k-4 {
+							continue
+						}
+						if err := c.markBlocksAllocated(b, 1); err != nil {
+							t.Fatal(err)
+						}
+					}
+					limit = maxNew + 1
+				}
+				before := readAllocState(t, c, v)
+				c.sb.blockCount = limit
+				err := v.SetXAttrStream(target, name, next)
+				c.sb.blockCount = realCount
+				if err == nil {
+					_, body := streamXAttr(t, v, target, name)
+					if !bytes.Equal(body, next) {
+						t.Error("a successful replace did not store the new payload")
+					}
+					c.Close()
+					return
+				}
+				if !errors.Is(err, ErrNoSpace) {
+					c.Close()
+					t.Fatalf("err = %v, want ErrNoSpace", err)
+				}
+				*refusals++
+				// a refused node of the FS tree (the extent-ref tree's says "extentref")
+				if k >= 3 && strings.Contains(err.Error(), ": alloc ") && !strings.Contains(err.Error(), "extentref") {
+					*nodeRefusals++
+				}
+				c.Close()
+				c, v = reopenImage(t, p)
+				defer c.Close()
+				if _, body := streamXAttr(t, v, target, name); !bytes.Equal(body, old) {
+					t.Errorf("old payload not readable after the refusal: %d bytes", len(body))
+				}
+				after := readAllocState(t, c, v)
+				if !bytes.Equal(after.bitmap, before.bitmap) {
+					t.Error("allocation bitmap changed by a refused replace")
+				}
+				if after.extRef != before.extRef {
+					t.Error("extent-ref tree changed by a refused replace")
+				}
+				if after.allocCnt != before.allocCnt {
+					t.Errorf("apfs_fs_alloc_count %d -> %d", before.allocCnt, after.allocCnt)
+				}
+				if after.fsRecs != before.fsRecs {
+					t.Errorf("fs-tree records %d -> %d", before.fsRecs, after.fsRecs)
+				}
+				if err := v.SetXAttrStream(target, name, next); err != nil {
+					t.Fatalf("a later replace failed: %v", err)
+				}
+				if _, body := streamXAttr(t, v, target, name); !bytes.Equal(body, next) {
+					t.Error("a later replace did not store the new payload")
+				}
+			})
+		}
+	}
+}
+
+// Whatever write fails, blocks that an extent-ref record still references stay
+// allocated, and the xattr reads as either the old or the new payload: a
+// rollback leaks rather than frees.
+func TestSetXAttrStreamFaultNeverFreesReferencedBlocks(t *testing.T) {
+	old := bytes.Repeat([]byte{1}, 5000)
+	next := bytes.Repeat([]byte{2}, 6000)
+	for _, filler := range []int{0, 150} {
+		raw, target := streamFaultImage(t, filler)
+		t.Run(fmt.Sprintf("filler=%d", filler), func(t *testing.T) {
+			p := filepath.Join(t.TempDir(), "run.apfs")
+			faults := 0
+			for k := 1; k < 500; k++ {
+				c, v := openImageCopy(t, raw, p)
+				fw := &nthWriteFault{inner: c.w, n: k}
+				c.w = fw
+				err := v.SetXAttrStream(target, "user.s", next)
+				c.w = fw.inner
+				c.Close()
+				if !fw.fired {
+					if err != nil {
+						t.Fatalf("clean call failed: %v", err)
+					}
+					break
+				}
+				faults++
+				c, v = reopenImage(t, p)
+				if bad := freedButReferenced(t, c, v); len(bad) > 0 {
+					t.Errorf("write %d: referenced blocks were freed: %v", k, bad)
+				}
+				if _, body := streamXAttr(t, v, target, "user.s"); !bytes.Equal(body, old) && !bytes.Equal(body, next) {
+					t.Errorf("write %d: xattr reads %d bytes, neither the old nor the new payload", k, len(body))
+				}
+				c.Close()
+			}
+			if faults < 5 {
+				t.Fatalf("only %d writes faulted", faults)
+			}
+		})
+	}
+}
+
+// After a successful replace the old extent is gone: its extent-ref record is
+// removed, its blocks are free in the bitmap, and apfs_fs_alloc_count counts
+// the new blocks only. Disabling the release of the old extent fails this.
+func TestSetXAttrStreamReplaceReleasesOldExtent(t *testing.T) {
+	c, v := auditFreshVolume(t)
+	f, err := v.CreateFile(2, "f", []byte("x"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := v.SetXAttrStream(f, "user.s", bytes.Repeat([]byte{1}, 5000)); err != nil { // 2 blocks
+		t.Fatal(err)
+	}
+	st1 := readAllocState(t, c, v)
+	ents1 := extRefEntries(t, c, v)
+	if len(ents1) == 0 {
+		t.Fatal("no extent-ref record for the first stream")
+	}
+	oldKey := ents1[len(ents1)-1].key
+	oldFirst := decodePhysExtKey(oldKey)
+	if !blockMarkedAllocated(t, c, oldFirst) || !blockMarkedAllocated(t, c, oldFirst+1) {
+		t.Fatal("old blocks not allocated before the replace")
+	}
+
+	if err := v.SetXAttrStream(f, "user.s", bytes.Repeat([]byte{2}, 9000)); err != nil { // 3 blocks
+		t.Fatal(err)
+	}
+	st2 := readAllocState(t, c, v)
+	for _, e := range extRefEntries(t, c, v) {
+		if bytes.Equal(e.key, oldKey) {
+			t.Error("the old extent's extent-ref record is still there")
+		}
+	}
+	if blockMarkedAllocated(t, c, oldFirst) || blockMarkedAllocated(t, c, oldFirst+1) {
+		t.Error("the old extent's blocks are still allocated in the bitmap")
+	}
+	if st2.allocCnt != st1.allocCnt-2+3 {
+		t.Errorf("apfs_fs_alloc_count = %d, want %d (old 2 blocks out, new 3 in)", st2.allocCnt, st1.allocCnt-2+3)
+	}
+	if st2.fsRecs != st1.fsRecs {
+		t.Errorf("fs-tree records %d -> %d: the old stream's records were not replaced one for one", st1.fsRecs, st2.fsRecs)
+	}
+	if bad := freedButReferenced(t, c, v); len(bad) > 0 {
+		t.Errorf("referenced blocks are free: %v", bad)
+	}
+}

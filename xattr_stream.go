@@ -25,6 +25,7 @@ package filesystem_apfs
 // length=alloced_size, paddr=newPaddr) and a J_DSTREAM_ID (oid=xattr_obj_id).
 
 import (
+	"bytes"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -40,11 +41,14 @@ import (
 // stream flag) are inserted into the FS-tree under a fresh
 // `xattr_obj_id`.
 //
-// If a stream xattr with the same name already exists, its old
-// payload extent is freed, its extent-ref record is removed, and its
+// If a stream xattr with the same name already exists, the new payload
+// is allocated, written and referenced first; the J_XATTR record is
+// then replaced via upsert semantics, and only afterwards are the old
 // J_FILE_EXTENT + J_DSTREAM_ID records (under the previous
-// xattr_obj_id) are dropped before the new ones are inserted. The
-// J_XATTR record itself is replaced via upsert semantics. An
+// xattr_obj_id) removed and the old extent released (extent-ref
+// record, bitmap, allocation count). A replace therefore needs room
+// for the old AND the new payload at once: a refusal (ErrNoSpace)
+// leaves the old xattr as it was. An
 // existing embedded xattr of the same name is rejected — call
 // SetXAttr (or delete first) for that case.
 func (v *Volume) SetXAttrStream(targetOID uint64, name string, payload []byte) error {
@@ -85,16 +89,27 @@ func (v *Volume) SetXAttrStream(targetOID uint64, name string, payload []byte) e
 	//    passed. The draw itself persists the counter into the APSB, so a
 	//    refusal AFTER it (no space, a write error) leaves that one counter
 	//    advanced; a refusal of the draw (ErrObjectIDSpace) and every
-	//    validation refusal before it change nothing. The old extent of a
-	//    replaced xattr is released only at step 5, after the new extent is
-	//    allocated, written and referenced by the tree: a refused allocation
-	//    leaves the old xattr, its extent, extent-ref record, bitmap and
-	//    allocation count as they were. A failure of the extent-ref or
-	//    allocation-count step releases the new extent again (a failure
-	//    inside the bitmap update itself is a partial write and is left as
-	//    it is); a failure while the tree is being
-	//    rewritten leaves the new extent allocated (it may already be
-	//    referenced), and a failure at step 5 leaks the old blocks.
+	//    validation refusal before it change nothing. The new id is above
+	//    every id in the tree (nextInodeOID floors its cursor on all of them),
+	//    so the new records never share a key with the old ones.
+	//
+	//    A replace inserts the new records, upserts the J_XATTR, and only then
+	//    removes the old keys (step 4) and releases the old extent (step 5):
+	//    the old xattr stays readable until the new one is complete.
+	//    Failure states:
+	//    - allocation refused: nothing changed (the counter draw above aside);
+	//    - extent-ref or allocation-count step fails: the new extent is released
+	//      again, its extent-ref record removed before its blocks are freed (a
+	//      failure inside the bitmap update itself is a partial write, left as is);
+	//    - an insert fails: the new records already in are taken out and, only if
+	//      the J_XATTR is shown to be as before, the new extent is released;
+	//      otherwise it is leaked;
+	//    - removing the old keys fails: the new xattr is live, the old records
+	//      are orphaned and the old extent is leaked;
+	//    - step 5 fails: the old blocks stay allocated (a leak, never a dangling
+	//      xattr).
+	//    Blocks a record still references are never freed: leaking is the safe
+	//    direction.
 	var xattrObjID uint64
 
 	// 0. Look up any existing xattr by (targetOID, name). If it's a
@@ -171,11 +186,10 @@ func (v *Volume) SetXAttrStream(targetOID uint64, name string, payload []byte) e
 		return err
 	}
 	if err := v.appendExtentRefRecord(firstBlock, extBlocks, xattrObjID); err != nil {
-		return errors.Join(err, v.c.markBlocksFreed(firstBlock, extBlocks))
+		return errors.Join(err, v.releaseExtent(firstBlock, extBlocks, false))
 	}
 	if err := v.bumpFSAllocCount(int64(extBlocks)); err != nil {
-		_, rerr := v.removeExtentRefRecord(firstBlock)
-		return errors.Join(err, rerr, v.c.markBlocksFreed(firstBlock, extBlocks))
+		return errors.Join(err, v.releaseExtent(firstBlock, extBlocks, false))
 	}
 
 	// 3. Build the records:
@@ -197,7 +211,13 @@ func (v *Volume) SetXAttrStream(targetOID uint64, name string, payload []byte) e
 
 	// 4. Insert into the FS-tree (single-leaf or multi-level), removing
 	//    any stale old-storage keys collected in step 0.
-	if err := v.writeStreamRecords(newRecords, toRemoveKeys, rootPaddr, leafXID); err != nil {
+	undone, err := v.writeStreamRecords(newRecords, toRemoveKeys, oldXVal, oldFound, rootPaddr, leafXID)
+	if err != nil {
+		if undone {
+			// The tree holds none of the new records and still holds the old
+			// ones: the new extent is unreferenced, so give it back.
+			err = errors.Join(err, v.releaseExtent(firstBlock, extBlocks, true))
+		}
 		return err
 	}
 
@@ -205,30 +225,55 @@ func (v *Volume) SetXAttrStream(targetOID uint64, name string, payload []byte) e
 	//    record, bitmap, allocation count). A failure here leaves the old
 	//    blocks allocated and unreferenced (a leak, never a dangling xattr).
 	if haveOld {
-		freed, err := v.removeExtentRefRecord(oldPhys)
-		if err != nil {
-			return fmt.Errorf("apfs: SetXAttrStream: remove old extent-ref: %w", err)
-		}
-		if freed {
-			if err := v.c.markBlocksFreed(oldPhys, oldBlocks); err != nil {
-				return fmt.Errorf("apfs: SetXAttrStream: free old extent at %d: %w", oldPhys, err)
-			}
-			if err := v.bumpFSAllocCount(-int64(oldBlocks)); err != nil {
-				return fmt.Errorf("apfs: SetXAttrStream: decrement alloc count: %w", err)
-			}
+		if err := v.releaseExtent(oldPhys, oldBlocks, true); err != nil {
+			return fmt.Errorf("apfs: SetXAttrStream: release old extent at %d: %w", oldPhys, err)
 		}
 	}
 	return nil
 }
 
-// writeStreamRecords removes the stale keys from the FS-tree and upserts the
-// new records.
-func (v *Volume) writeStreamRecords(newRecords []fsLeafKV, toRemoveKeys [][]byte, rootPaddr, leafXID uint64) error {
+// releaseExtent gives an extent back: its extent-ref record is removed first
+// and the blocks are freed (bitmap, spaceman, and the allocation count when
+// counted) only once that record is gone. A failed removal may leave the
+// record in place, and blocks that a record still references are never freed:
+// the extent is leaked instead. A record that still has other references
+// (a clone) keeps its blocks.
+func (v *Volume) releaseExtent(first, blocks uint64, counted bool) error {
+	freed, err := v.removeExtentRefRecord(first)
+	if err != nil {
+		return err
+	}
+	if !freed {
+		return nil
+	}
+	if err := v.c.markBlocksFreed(first, blocks); err != nil {
+		return err
+	}
+	if counted {
+		return v.bumpFSAllocCount(-int64(blocks))
+	}
+	return nil
+}
+
+// writeStreamRecords upserts the new records and then removes the stale keys
+// of the replaced stream, so the old xattr stays readable until the new one is
+// complete. The new records carry a fresh object id (drawn above every id in
+// the tree), so they never share a key with the stale ones. The J_XATTR record
+// goes in last among the new ones: it is the one that switches the name from
+// the old stream to the new.
+//
+// undone reports that, on an error, the tree is back to its state before the
+// call (no new record in it, the old ones untouched), so the caller may release
+// the new extent. It is false whenever that cannot be shown; the extent is then
+// leaked rather than risk freeing blocks a record still references. A failure
+// while the stale keys are removed leaves the new xattr live and the old
+// records orphaned (undone is false).
+func (v *Volume) writeStreamRecords(newRecords []fsLeafKV, toRemoveKeys [][]byte, oldXVal []byte, oldFound bool, rootPaddr, leafXID uint64) (undone bool, err error) {
 	bs := v.physicalBlockSize()
 	if v.rootNode.IsLeaf() {
 		existing, err := readAllLeafEntries(v.rootNode, v.rootInfo)
 		if err != nil {
-			return err
+			return true, err
 		}
 		all := filterOutKeys(append([]fsLeafKV(nil), existing...), toRemoveKeys)
 		for _, ne := range newRecords {
@@ -237,39 +282,68 @@ func (v *Volume) writeStreamRecords(newRecords []fsLeafKV, toRemoveKeys [][]byte
 		if leafFitsCheck(all, int(bs), true) {
 			newLeaf, err := emitFSTreeLeafExplicit(all, int(bs), v.apsb.rootTreeOID, leafXID)
 			if err != nil {
-				return err
+				return true, err
 			}
 			if _, err := v.c.w.WriteAt(newLeaf, int64(rootPaddr*bs)); err != nil {
-				return err
+				return false, err
 			}
-			return v.reloadRoot(rootPaddr)
+			return false, v.reloadRoot(rootPaddr)
 		}
-		return v.splitRootLeafAndWrite(all, rootPaddr, leafXID)
+		return false, v.splitRootLeafAndWrite(all, rootPaddr, leafXID)
+	}
+	for i, rec := range newRecords {
+		leafPaddr, leafOID, _, err := v.descendToLeafForKey(rec.key)
+		if err == nil {
+			err = v.modifyLeafAtPaddrAndInsert(leafPaddr, leafOID, leafXID, []fsLeafKV{rec}, rootPaddr)
+		}
+		if err != nil {
+			return v.undoNewRecords(newRecords, i, oldXVal, oldFound, rootPaddr, leafXID), err
+		}
 	}
 	for _, k := range toRemoveKeys {
 		leafPaddr, leafOID, _, err := v.descendToLeafForKey(k)
 		if err != nil {
-			return fmt.Errorf("apfs: SetXAttrStream: descend old key: %w", err)
+			return false, fmt.Errorf("apfs: SetXAttrStream: descend old key: %w", err)
 		}
 		if err := v.removeKeyFromLeaf(leafPaddr, leafOID, leafXID, k); err != nil {
-			return fmt.Errorf("apfs: SetXAttrStream: remove old key: %w", err)
-		}
-	}
-	for _, rec := range newRecords {
-		leafPaddr, leafOID, _, err := v.descendToLeafForKey(rec.key)
-		if err != nil {
-			return err
-		}
-		if err := v.modifyLeafAtPaddrAndInsert(leafPaddr, leafOID, leafXID, []fsLeafKV{rec}, rootPaddr); err != nil {
-			return err
+			return false, fmt.Errorf("apfs: SetXAttrStream: remove old key: %w", err)
 		}
 	}
 	if !v.rootNode.IsLeaf() {
 		if err := v.refreshRoot(rootPaddr); err != nil {
-			return err
+			return false, err
 		}
 	}
-	return nil
+	return false, nil
+}
+
+// undoNewRecords backs out a failed insertion of the new records into a
+// multi-level tree: the key-only records (everything but the trailing J_XATTR)
+// are removed again, and the J_XATTR is checked to still hold what it held
+// before. failed is the index of the record whose insertion failed. It reports
+// whether the tree is back to its prior content; any doubt answers false.
+func (v *Volume) undoNewRecords(newRecords []fsLeafKV, failed int, oldXVal []byte, oldFound bool, rootPaddr, leafXID uint64) bool {
+	last := len(newRecords) - 1
+	for _, rec := range newRecords[:last] {
+		leafPaddr, leafOID, _, err := v.descendToLeafForKey(rec.key)
+		if err != nil {
+			return false
+		}
+		if err := v.removeKeyFromLeaf(leafPaddr, leafOID, leafXID, rec.key); err != nil {
+			return false
+		}
+	}
+	if err := v.refreshRoot(rootPaddr); err != nil {
+		return false
+	}
+	if failed == last {
+		// The J_XATTR insertion itself failed and may have been half done.
+		cur, found, err := v.lookupExisting(newRecords[last].key)
+		if err != nil || found != oldFound || !bytes.Equal(cur, oldXVal) {
+			return false
+		}
+	}
+	return true
 }
 
 // encodeXattrStreamValue serialises a J_XATTR_VAL carrying a stream
