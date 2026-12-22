@@ -17,6 +17,11 @@ var statDev = func(p string) (uint64, error) {
 	if err != nil {
 		return 0, err
 	}
+	return devOf(fi)
+}
+
+// devOf reads st_dev from fi, and fails when the platform gives none.
+func devOf(fi os.FileInfo) (uint64, error) {
 	st, ok := fi.Sys().(*syscall.Stat_t)
 	if !ok {
 		return 0, errors.New("no st_dev")

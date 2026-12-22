@@ -92,7 +92,9 @@ func TestFormatAppleDmg_EraseVolumeThenDetach(t *testing.T) {
 
 func TestFormatAppleDmg_EraseVolumeDetachErrorIsReturned(t *testing.T) {
 	fmtDmgStub(t, "", "/dev/disk9", func([]string) ([]byte, error) { return nil, nil },
-		func(int) ([]byte, error) { return []byte("hdiutil: detach failed - No such file or directory"), errExit1 })
+		func(int) ([]byte, error) {
+			return []byte("hdiutil: detach failed - No such file or directory"), errExit1
+		})
 	err := FormatAppleDmg(filepath.Join(t.TempDir(), "x.dmg"), 1<<20, FormatConfig{})
 	if err == nil || !strings.Contains(err.Error(), "/dev/disk9") {
 		t.Fatalf("err=%v, want the detach error naming /dev/disk9", err)
