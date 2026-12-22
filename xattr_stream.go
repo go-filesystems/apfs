@@ -324,6 +324,19 @@ func (v *Volume) writeStreamRecords(newRecords []fsLeafKV, toRemoveKeys [][]byte
 // whether the tree is back to its prior content; any doubt answers false.
 func (v *Volume) undoNewRecords(newRecords []fsLeafKV, failed int, oldXVal []byte, oldFound bool, rootPaddr, leafXID uint64) bool {
 	last := len(newRecords) - 1
+	if failed == last {
+		// The J_XATTR insertion itself failed and may have been applied all the
+		// same (a write that landed but was reported as failed). Then the name
+		// already switches to the new stream, whose records must stay: undo
+		// nothing.
+		if err := v.refreshRoot(rootPaddr); err != nil {
+			return false
+		}
+		cur, found, err := v.lookupExisting(newRecords[last].key)
+		if err != nil || found != oldFound || !bytes.Equal(cur, oldXVal) {
+			return false
+		}
+	}
 	for _, rec := range newRecords[:last] {
 		leafPaddr, leafOID, _, err := v.descendToLeafForKey(rec.key)
 		if err != nil {
@@ -335,13 +348,6 @@ func (v *Volume) undoNewRecords(newRecords []fsLeafKV, failed int, oldXVal []byt
 	}
 	if err := v.refreshRoot(rootPaddr); err != nil {
 		return false
-	}
-	if failed == last {
-		// The J_XATTR insertion itself failed and may have been half done.
-		cur, found, err := v.lookupExisting(newRecords[last].key)
-		if err != nil || found != oldFound || !bytes.Equal(cur, oldXVal) {
-			return false
-		}
 	}
 	return true
 }
