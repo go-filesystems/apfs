@@ -115,6 +115,14 @@ func reopenImage(t *testing.T, p string) (*Container, *Volume) {
 // then `tail` more files.
 func streamImageWithTail(t *testing.T, head, tail int, name string) ([]byte, uint64) {
 	t.Helper()
+	return imageWithTail(t, head, tail, name, false)
+}
+
+// imageWithTail is streamImageWithTail with the choice of the target's xattr:
+// a stream, or (embedded) an 8-byte inline value that a stream replaces with a
+// longer J_XATTR record, which is what can make that insert split a leaf.
+func imageWithTail(t *testing.T, head, tail int, name string, embedded bool) ([]byte, uint64) {
+	t.Helper()
 	path := filepath.Join(t.TempDir(), "base.apfs")
 	if err := os.WriteFile(path, nil, 0o600); err != nil {
 		t.Fatal(err)
@@ -134,7 +142,11 @@ func streamImageWithTail(t *testing.T, head, tail int, name string) ([]byte, uin
 		mk(i)
 	}
 	target := mk(head)
-	if err := v.SetXAttrStream(target, name, bytes.Repeat([]byte{1}, 5000)); err != nil {
+	if embedded {
+		if err := v.SetXAttr(target, name, []byte("embedded")); err != nil {
+			t.Fatal(err)
+		}
+	} else if err := v.SetXAttrStream(target, name, bytes.Repeat([]byte{1}, 5000)); err != nil {
 		t.Fatal(err)
 	}
 	for i := 0; i < tail; i++ {
@@ -330,18 +342,19 @@ func TestSetXAttrStreamFaultNeverFreesReferencedBlocks(t *testing.T) {
 	}
 }
 
-// The same, over tree shapes in which inserting the J_XATTR record splits a
+// The same, replacing an embedded xattr (whose J_XATTR record is shorter than
+// the stream's), over tree shapes in which inserting the J_XATTR record splits a
 // leaf: the split writes the left half and then the right one, so a fault on
 // the second write leaves the left half rewritten and the tree changed. The
 // rollback must see that and leak the new extent rather than free it.
 func TestSetXAttrStreamFaultOnLeafSplitNeverFreesReferencedBlocks(t *testing.T) {
-	old := bytes.Repeat([]byte{1}, 5000)
+	old := []byte("embedded")
 	next := bytes.Repeat([]byte{2}, 6000)
 	faults := 0
 	for pad := 0; pad < 16; pad += 3 {
 		name := "user.s" + strings.Repeat("n", pad)
 		for filler := 0; filler < 30; filler++ {
-			raw, target := streamImageWithTail(t, 150, filler, name)
+			raw, target := imageWithTail(t, 150, filler, name, true)
 			p := filepath.Join(t.TempDir(), "run.apfs")
 			for k := 1; k < 500; k++ {
 				c, v := openImageCopy(t, raw, p)
