@@ -339,10 +339,10 @@ func (v *Volume) undoNewRecords(newRecords []fsLeafKV, failed int, oldXVal []byt
 	}
 	for _, rec := range newRecords[:last] {
 		leafPaddr, leafOID, _, err := v.descendToLeafForKey(rec.key)
-		if err != nil {
-			return false
+		if err == nil {
+			err = v.removeKeyFromLeaf(leafPaddr, leafOID, leafXID, rec.key)
 		}
-		if err := v.removeKeyFromLeaf(leafPaddr, leafOID, leafXID, rec.key); err != nil {
+		if err != nil {
 			return false
 		}
 	}
