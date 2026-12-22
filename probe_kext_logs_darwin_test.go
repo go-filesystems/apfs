@@ -61,7 +61,7 @@ func TestProbe_KextLogsOnFsckFailure(t *testing.T) {
 		t.Fatalf("hdiutil attach: %v\n%s", err, out)
 	}
 	dev := parseHdiutilAttachContainer(t, out)
-	t.Cleanup(func() { exec.Command("hdiutil", "detach", "-force", dev).Run() })
+	t.Cleanup(func() { detachOrFail(t, dev) })
 	t.Logf("attached at %s", dev)
 
 	// Trigger diskutil apfs list (likely to surface kext-internal

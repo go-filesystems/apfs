@@ -61,6 +61,9 @@ type driver struct {
 	// container directly.
 	mountpoint string
 	dev        string
+	// detached is set once the image has been detached, so a second Close
+	// never detaches a device node that may by then belong to another image.
+	detached bool
 
 	// pathCache memoises path → (oid, inode) resolutions to avoid
 	// re-walking the FS-tree on every Stat/ReadFile/etc. The cache
@@ -214,10 +217,21 @@ func splitParent(path string) (parent, name string) {
 }
 
 // Close releases the container (and the underlying mountpoint when
-// the FS was opened via hdiutil-mount).
+// the FS was opened via hdiutil-mount). In mount mode a detach that fails
+// (still busy after the retries) is returned, naming the device, and a later
+// Close tries again; after a successful detach Close is a no-op.
 func (d *driver) Close() error {
 	if d.mountpoint != "" {
-		return detachImage(d.dev, d.mountpoint)
+		d.opMu.Lock()
+		defer d.opMu.Unlock()
+		if d.detached {
+			return nil
+		}
+		if err := detachImage(d.dev, d.mountpoint); err != nil {
+			return err
+		}
+		d.detached = true
+		return nil
 	}
 	if d.c != nil {
 		return d.c.Close()

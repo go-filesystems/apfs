@@ -257,7 +257,7 @@ func assertHdiutilAPFSPartOffset(t *testing.T, dmg string, want int64) {
 		t.Fatalf("hdiutil attach: %v\n%s", err, out)
 	}
 	containerDev := parseHdiutilAttachContainer(t, out)
-	defer exec.Command("hdiutil", "detach", "-force", containerDev).Run()
+	defer detachOrFail(t, containerDev)
 	info, err := exec.Command("diskutil", "info", containerDev+"s1").CombinedOutput()
 	if err != nil {
 		t.Fatalf("diskutil info: %v\n%s", err, info)

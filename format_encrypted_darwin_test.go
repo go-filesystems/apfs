@@ -24,7 +24,8 @@ import (
 // container metadata fields hdiutil double-checks against the
 // encrypted volume's APSB). When that happens the test logs the
 // hdiutil output and SKIPS — the failure mode is a roadmap signal,
-// not a regression.
+// not a regression. On a lane that sets APFS_REQUIRE_HDIUTIL (CI's darwin
+// job) the same rejection, or a hang, FAILS instead (skipUnlessJudging).
 func TestCompatFDE_FormatContainerEncrypted_HdiutilAttach(t *testing.T) {
 	requireTool(t, "hdiutil")
 	const sizeBytes = int64(16 << 20) // 16 MiB
@@ -61,9 +62,9 @@ func TestCompatFDE_FormatContainerEncrypted_HdiutilAttach(t *testing.T) {
 	select {
 	case res := <-doneCh:
 		if res.err != nil {
-			// Capture for diagnosis but don't fail — this is a probe
-			// of how far hdiutil gets, and the "doesn't mount yet"
-			// outcome is informative on its own.
+			// Capture for diagnosis. Off the CI lane this is a probe of
+			// how far hdiutil gets and skips; under APFS_REQUIRE_HDIUTIL
+			// skipUnlessJudging fails the test.
 			t.Logf("hdiutil attach -stdinpass rejected our encrypted container:\n%s", res.out)
 			skipUnlessJudging(t, "F-2: hdiutil rejection captured (expected for the current iteration)")
 			return
@@ -75,7 +76,7 @@ func TestCompatFDE_FormatContainerEncrypted_HdiutilAttach(t *testing.T) {
 			t.Fatal("hdiutil attached but no Apple_APFS device line in output")
 		}
 		// Always detach at the end so we don't leak the loopback.
-		t.Cleanup(func() { exec.Command("hdiutil", "detach", "-force", dev).Run() })
+		t.Cleanup(func() { detachOrFail(t, dev) })
 
 		// Probe how far apfs.kext gets: does it auto-synthesize the
 		// inner volume slice (devSs1)? Does mount_apfs accept the
@@ -107,6 +108,12 @@ func TestCompatFDE_FormatContainerEncrypted_HdiutilAttach(t *testing.T) {
 		}
 		t.Logf("mount_apfs succeeded — volume mounted at %s", mp)
 		exec.Command("diskutil", "unmount", mp).Run()
+	case <-time.After(15 * time.Second):
+		// Hung on stdin or the password prompt. Without this case a hang
+		// blocks until the package alarm (25 min on CI) and loses every
+		// later result.
+		_ = cmd.Process.Kill()
+		skipUnlessJudging(t, "F-2: hdiutil attach -stdinpass timed out")
 	}
 }
 
@@ -159,7 +166,7 @@ func TestCompatFDE_FormatContainerEncryptedGPT_HdiutilAttach(t *testing.T) {
 		if dev == "" {
 			t.Fatal("no Apple_APFS_Container_Scheme device synthesised")
 		}
-		t.Cleanup(func() { exec.Command("hdiutil", "detach", "-force", dev).Run() })
+		t.Cleanup(func() { detachOrFail(t, dev) })
 		// Probe diskutil's view.
 		if listOut, _ := exec.Command("diskutil", "apfs", "list", dev).CombinedOutput(); len(listOut) > 0 {
 			t.Logf("diskutil apfs list %s:\n%s", dev, listOut)
