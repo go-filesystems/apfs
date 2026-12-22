@@ -375,3 +375,151 @@ func TestSetXAttrStreamReplaceReleasesOldExtent(t *testing.T) {
 		t.Errorf("referenced blocks are free: %v", bad)
 	}
 }
+
+// An extent that another owner still references (refcnt > 1, a clone) keeps its
+// blocks when a replace releases the old stream: the record is decremented, the
+// blocks stay allocated and counted.
+func TestSetXAttrStreamReplaceKeepsSharedOldExtent(t *testing.T) {
+	c, v := auditFreshVolume(t)
+	f, err := v.CreateFile(2, "f", []byte("x"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := v.SetXAttrStream(f, "user.s", bytes.Repeat([]byte{1}, 5000)); err != nil { // 2 blocks
+		t.Fatal(err)
+	}
+	ents := extRefEntries(t, c, v)
+	oldKey := ents[len(ents)-1].key
+	oldFirst := decodePhysExtKey(oldKey)
+	// Raise the old record's refcnt to 2 in the (single-leaf) extent-ref tree.
+	bs := int(v.physicalBlockSize())
+	blk, err := c.readBlock(v.apsb.extentRefOID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	blk = append([]byte(nil), blk...)
+	val := ents[len(ents)-1].val
+	i := bytes.Index(blk, val)
+	if i < 0 || len(val) < 20 {
+		t.Fatal("old extent-ref value not found in its leaf")
+	}
+	binary.LittleEndian.PutUint32(blk[i+16:i+20], 2)
+	sealBlock(blk)
+	if _, err := c.w.WriteAt(blk, int64(v.apsb.extentRefOID)*int64(bs)); err != nil {
+		t.Fatal(err)
+	}
+	before := readAllocState(t, c, v)
+
+	if err := v.SetXAttrStream(f, "user.s", bytes.Repeat([]byte{2}, 5000)); err != nil { // 2 blocks
+		t.Fatal(err)
+	}
+	if !blockMarkedAllocated(t, c, oldFirst) || !blockMarkedAllocated(t, c, oldFirst+1) {
+		t.Error("a shared old extent's blocks were freed")
+	}
+	kept := false
+	for _, e := range extRefEntries(t, c, v) {
+		if bytes.Equal(e.key, oldKey) {
+			kept = binary.LittleEndian.Uint32(e.val[16:20]) == 1
+		}
+	}
+	if !kept {
+		t.Error("the shared extent's record was not left with refcnt 1")
+	}
+	if after := readAllocState(t, c, v); after.allocCnt != before.allocCnt+2 {
+		t.Errorf("apfs_fs_alloc_count %d -> %d, want +2 (new blocks only)", before.allocCnt, after.allocCnt)
+	}
+}
+
+// rootBlockFault fails the n-th write, and from then on every write to the
+// FS-tree root block: a rollback that cannot refresh the root cannot show the
+// tree is back as it was.
+//
+// With sameBlock set it is the block of the failed write that stays refused
+// instead (the rollback cannot take the new records out of it), and the root
+// is left alone.
+type rootBlockFault struct {
+	inner      containerWriter
+	n, seen    int
+	root       int64
+	sameBlock  bool
+	failOff    int64
+	fired      bool
+	rootFailed bool // a later write was refused, per the mode
+}
+
+func (f *rootBlockFault) WriteAt(p []byte, off int64) (int, error) {
+	f.seen++
+	if f.seen == f.n {
+		f.fired = true
+		f.failOff = off
+		return 0, errStreamFault
+	}
+	if f.fired && ((!f.sameBlock && off == f.root) || (f.sameBlock && off == f.failOff)) {
+		f.rootFailed = true
+		return 0, errStreamFault
+	}
+	return f.inner.WriteAt(p, off)
+}
+
+// When the rollback of a failed insertion cannot refresh the tree root, the new
+// extent is leaked rather than freed: the tree is not shown to be unchanged.
+func TestSetXAttrStreamRollbackWithoutRootKeepsNewExtent(t *testing.T) {
+	next := bytes.Repeat([]byte{2}, 6000)
+	raw, target := streamFaultImage(t, 150)
+	p := filepath.Join(t.TempDir(), "run.apfs")
+
+	// the new extent of a clean replace
+	c, v := openImageCopy(t, raw, p)
+	pre := map[string]bool{}
+	for _, e := range extRefEntries(t, c, v) {
+		pre[string(e.key)] = true
+	}
+	if err := v.SetXAttrStream(target, "user.s", next); err != nil {
+		t.Fatal(err)
+	}
+	var first, n uint64
+	for _, e := range extRefEntries(t, c, v) {
+		if !pre[string(e.key)] {
+			first = decodePhysExtKey(e.key)
+			n = binary.LittleEndian.Uint64(e.val[0:8]) & ((uint64(1) << 60) - 1)
+		}
+	}
+	c.Close()
+	if n == 0 {
+		t.Fatal("no new extent found")
+	}
+
+	for _, sameBlock := range []bool{false, true} {
+		cases := 0
+		for k := 1; k < 200; k++ {
+			c, v := openImageCopy(t, raw, p)
+			rootPaddr, err := paddrOfRoot(v)
+			if err != nil {
+				t.Fatal(err)
+			}
+			fw := &rootBlockFault{inner: c.w, n: k, sameBlock: sameBlock, root: int64(rootPaddr * v.physicalBlockSize())}
+			c.w = fw
+			err = v.SetXAttrStream(target, "user.s", next)
+			c.w = fw.inner
+			c.Close()
+			if !fw.fired {
+				break
+			}
+			if err == nil || !fw.rootFailed {
+				continue
+			}
+			cases++
+			c, _ = reopenImage(t, p)
+			for b := first; b < first+n; b++ {
+				if !blockMarkedAllocated(t, c, b) {
+					t.Errorf("sameBlock=%v write %d: block %d of the new extent was freed though the rollback could not complete", sameBlock, k, b)
+					break
+				}
+			}
+			c.Close()
+		}
+		if cases == 0 {
+			t.Fatalf("sameBlock=%v: no write failure was followed by a refused rollback write; the test proves nothing", sameBlock)
+		}
+	}
+}
