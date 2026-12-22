@@ -335,6 +335,7 @@ func TestSetXAttrStreamFaultNeverFreesReferencedBlocks(t *testing.T) {
 // the second write leaves the left half rewritten and the tree changed. The
 // rollback must see that and leak the new extent rather than free it.
 func TestSetXAttrStreamFaultOnLeafSplitNeverFreesReferencedBlocks(t *testing.T) {
+	old := bytes.Repeat([]byte{1}, 5000)
 	next := bytes.Repeat([]byte{2}, 6000)
 	faults := 0
 	for pad := 0; pad < 16; pad += 3 {
@@ -359,6 +360,9 @@ func TestSetXAttrStreamFaultOnLeafSplitNeverFreesReferencedBlocks(t *testing.T) 
 				c, v = reopenImage(t, p)
 				if bad := freedButReferenced(t, c, v); len(bad) > 0 {
 					t.Errorf("%s filler=%d write %d: referenced blocks were freed: %v", name, filler, k, bad)
+				}
+				if _, body := streamXAttr(t, v, target, name); !bytes.Equal(body, old) && !bytes.Equal(body, next) {
+					t.Errorf("%s filler=%d write %d: xattr reads %d bytes, neither the old nor the new payload", name, filler, k, len(body))
 				}
 				c.Close()
 			}
