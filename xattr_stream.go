@@ -338,11 +338,7 @@ func (v *Volume) undoNewRecords(newRecords []fsLeafKV, failed int, oldXVal []byt
 		}
 	}
 	for _, rec := range newRecords[:last] {
-		leafPaddr, leafOID, _, err := v.descendToLeafForKey(rec.key)
-		if err == nil {
-			err = v.removeKeyFromLeaf(leafPaddr, leafOID, leafXID, rec.key)
-		}
-		if err != nil {
+		if err := v.removeKeyByDescent(rec.key, leafXID); err != nil {
 			return false
 		}
 	}
@@ -350,6 +346,16 @@ func (v *Volume) undoNewRecords(newRecords []fsLeafKV, failed int, oldXVal []byt
 		return false
 	}
 	return true
+}
+
+// removeKeyByDescent finds the leaf holding key and removes the key from it.
+// A failed descent is returned as it is: the removal is not attempted.
+func (v *Volume) removeKeyByDescent(key []byte, leafXID uint64) error {
+	leafPaddr, leafOID, _, err := v.descendToLeafForKey(key)
+	if err == nil {
+		err = v.removeKeyFromLeaf(leafPaddr, leafOID, leafXID, key)
+	}
+	return err
 }
 
 // encodeXattrStreamValue serialises a J_XATTR_VAL carrying a stream
