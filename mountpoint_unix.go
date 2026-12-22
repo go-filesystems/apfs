@@ -3,27 +3,39 @@
 package filesystem_apfs
 
 import (
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"syscall"
 )
 
+// statDev returns the device number of the file system holding p; replaceable
+// by tests.
+var statDev = func(p string) (uint64, error) {
+	fi, err := os.Stat(p)
+	if err != nil {
+		return 0, err
+	}
+	st, ok := fi.Sys().(*syscall.Stat_t)
+	if !ok {
+		return 0, errors.New("no st_dev")
+	}
+	return uint64(st.Dev), nil
+}
+
 // pathIsMountpoint reports whether dir is the root of a mounted file system:
-// its st_dev differs from its parent's. An unreadable dir or parent is
-// reported as mounted, so the caller never removes what it could not verify.
+// its st_dev differs from its parent's. A path that does not exist has
+// nothing to remove. A dir or parent whose device cannot be read is reported
+// as mounted, so the caller never removes what it could not verify.
 func pathIsMountpoint(dir string) bool {
-	fi, err := os.Stat(dir)
+	dev, err := statDev(dir)
 	if err != nil {
-		return false // nothing there to remove
+		return !errors.Is(err, fs.ErrNotExist)
 	}
-	pi, err := os.Stat(filepath.Dir(filepath.Clean(dir)))
+	parent, err := statDev(filepath.Dir(filepath.Clean(dir)))
 	if err != nil {
 		return true
 	}
-	a, ok1 := fi.Sys().(*syscall.Stat_t)
-	b, ok2 := pi.Sys().(*syscall.Stat_t)
-	if !ok1 || !ok2 {
-		return true
-	}
-	return a.Dev != b.Dev
+	return dev != parent
 }
