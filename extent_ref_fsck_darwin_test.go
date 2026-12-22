@@ -63,7 +63,7 @@ func TestCompatExtentRefTreeCountsPassFsck(t *testing.T) {
 		t.Fatalf("hdiutil attach: %v\n%s", err, out)
 	}
 	dev := parseHdiutilAttachContainer(t, out)
-	defer exec.Command("hdiutil", "detach", "-force", dev).Run()
+	defer detachOrFail(t, dev)
 
 	// The exit status is deliberately ignored: only the findings count.
 	fsckOut, _ := exec.Command("fsck_apfs", "-n", dev).CombinedOutput()

@@ -141,7 +141,7 @@ func hdiutilAttach(t *testing.T, path string) (mountpoint, dev string, cleanup f
 	))
 	dev = attachDevNode(t, out)
 	cleanup = func() {
-		exec.Command("hdiutil", "detach", "-force", dev).Run()
+		detachOrFail(t, dev)
 		os.RemoveAll(mp)
 	}
 	return mp, dev, cleanup
@@ -201,7 +201,7 @@ func hdiutilAttachEncrypted(t *testing.T, path, passphrase string) (string, stri
 	}
 	dev := attachDevNode(t, out)
 	cleanup := func() {
-		exec.Command("hdiutil", "detach", "-force", dev).Run()
+		detachOrFail(t, dev)
 		os.RemoveAll(mp)
 	}
 	return mp, dev, cleanup
@@ -222,7 +222,7 @@ func dmgRawSnapshot(t *testing.T, dmgPath string) string {
 		dmgPath,
 	))
 	dev := attachDevNode(t, out)
-	t.Cleanup(func() { exec.Command("hdiutil", "detach", "-force", dev).Run() })
+	t.Cleanup(func() { detachOrFail(t, dev) })
 	return readDeviceToFile(t, dev)
 }
 
@@ -243,7 +243,7 @@ func dmgEncryptedRawSnapshot(t *testing.T, dmgPath, passphrase string) string {
 		t.Fatalf("hdiutil encrypted attach: %v\n%s", err, out)
 	}
 	dev := attachDevNode(t, out)
-	t.Cleanup(func() { exec.Command("hdiutil", "detach", "-force", dev).Run() })
+	t.Cleanup(func() { detachOrFail(t, dev) })
 	return readDeviceToFile(t, dev)
 }
 
@@ -469,7 +469,7 @@ func TestCompatNative_FormatContainerFsckClean(t *testing.T) {
 		t.Fatalf("compat N-2: hdiutil attach failed: %v\n%s", err, out)
 	}
 	dev := attachDevNode(t, out)
-	t.Cleanup(func() { exec.Command("hdiutil", "detach", "-force", dev).Run() })
+	t.Cleanup(func() { detachOrFail(t, dev) })
 	t.Logf("compat N-2: hdiutil attach succeeded (dev=%s).", dev)
 
 	fsckOut, fsckErr := exec.Command("fsck_apfs", "-n", dev).CombinedOutput()
@@ -515,7 +515,7 @@ func TestCompatNative_CommitFsckClean(t *testing.T) {
 		t.Fatalf("hdiutil attach: %v\n%s", err, out)
 	}
 	dev := attachDevNode(t, out)
-	t.Cleanup(func() { exec.Command("hdiutil", "detach", "-force", dev).Run() })
+	t.Cleanup(func() { detachOrFail(t, dev) })
 
 	fsckOut, fsckErr := exec.Command("fsck_apfs", "-n", dev).CombinedOutput()
 	if fsckErr != nil {
@@ -573,7 +573,7 @@ func TestCompatNative_CreateFileCommitFsckClean(t *testing.T) {
 		t.Fatalf("hdiutil attach: %v\n%s", err, out)
 	}
 	dev := attachDevNode(t, out)
-	t.Cleanup(func() { exec.Command("hdiutil", "detach", "-force", dev).Run() })
+	t.Cleanup(func() { detachOrFail(t, dev) })
 
 	fsckOut, fsckErr := exec.Command("fsck_apfs", "-n", dev).CombinedOutput()
 	t.Logf("fsck_apfs after CreateFile+Commit:\n%s", fsckOut)
@@ -619,7 +619,7 @@ func TestCompatNative_KextMountsOurFormat(t *testing.T) {
 		t.Fatalf("hdiutil attach failed: %v\n%s", err, out)
 	}
 	containerDev := parseHdiutilAttachContainer(t, out)
-	t.Cleanup(func() { exec.Command("hdiutil", "detach", "-force", containerDev).Run() })
+	t.Cleanup(func() { detachOrFail(t, containerDev) })
 	t.Logf("hdiutil attach succeeded (container=%s).", containerDev)
 
 	// Resolve the volume device (containerDev + "s1") — synthesized APFS
@@ -690,7 +690,7 @@ func TestCompatNative_ReadsAppleWrittenFiles(t *testing.T) {
 		t.Fatalf("hdiutil attach: %v\n%s", err, out)
 	}
 	containerDev := parseHdiutilAttachContainer(t, out)
-	t.Cleanup(func() { exec.Command("hdiutil", "detach", "-force", containerDev).Run() })
+	t.Cleanup(func() { detachOrFail(t, containerDev) })
 	volDev := containerDev + "s1"
 
 	mnt := t.TempDir()
@@ -841,7 +841,7 @@ func TestCompatNative_KextReadsOurWrites(t *testing.T) {
 		t.Fatalf("hdiutil attach: %v\n%s", err, out)
 	}
 	containerDev := parseHdiutilAttachContainer(t, out)
-	t.Cleanup(func() { exec.Command("hdiutil", "detach", "-force", containerDev).Run() })
+	t.Cleanup(func() { detachOrFail(t, containerDev) })
 	volDev := containerDev + "s1"
 
 	mnt := t.TempDir()
@@ -920,7 +920,7 @@ func TestCompatNative_OursWritesAfterKextWrites(t *testing.T) {
 	volDev := containerDev + "s1"
 	mnt := t.TempDir()
 	if mountOut, err := exec.Command("mount_apfs", volDev, mnt).CombinedOutput(); err != nil {
-		exec.Command("hdiutil", "detach", "-force", containerDev).Run()
+		detachOrFail(t, containerDev)
 		t.Fatalf("mount_apfs (kext-populate): %v\n%s", err, mountOut)
 	}
 	appleFiles := map[string][]byte{
@@ -930,12 +930,12 @@ func TestCompatNative_OursWritesAfterKextWrites(t *testing.T) {
 	for name, data := range appleFiles {
 		if err := os.WriteFile(filepath.Join(mnt, name), data, 0o644); err != nil {
 			exec.Command("diskutil", "unmount", mnt).Run()
-			exec.Command("hdiutil", "detach", "-force", containerDev).Run()
+			detachOrFail(t, containerDev)
 			t.Fatalf("kext WriteFile %q: %v", name, err)
 		}
 	}
 	if err := exec.Command("diskutil", "unmount", mnt).Run(); err != nil {
-		exec.Command("hdiutil", "detach", "-force", containerDev).Run()
+		detachOrFail(t, containerDev)
 		t.Fatalf("diskutil unmount (kext-populate): %v", err)
 	}
 	if err := exec.Command("hdiutil", "detach", "-force", containerDev).Run(); err != nil {
@@ -983,7 +983,7 @@ func TestCompatNative_OursWritesAfterKextWrites(t *testing.T) {
 		t.Fatalf("hdiutil attach (post-our-writes): %v\n%s", err, out2)
 	}
 	containerDev = parseHdiutilAttachContainer(t, out2)
-	t.Cleanup(func() { exec.Command("hdiutil", "detach", "-force", containerDev).Run() })
+	t.Cleanup(func() { detachOrFail(t, containerDev) })
 
 	// fsck_apfs -n must report a fully clean container. Phases 4c+4d
 	// eliminated the last two warnings (apfs_fs_alloc_count and
@@ -1197,7 +1197,7 @@ func TestCompatNative_ManyFilesKextMounts(t *testing.T) {
 		t.Fatalf("hdiutil attach: %v\n%s", err, out)
 	}
 	containerDev := parseHdiutilAttachContainer(t, out)
-	t.Cleanup(func() { exec.Command("hdiutil", "detach", "-force", containerDev).Run() })
+	t.Cleanup(func() { detachOrFail(t, containerDev) })
 
 	fsckOut, fsckErr := exec.Command("fsck_apfs", "-n", containerDev).CombinedOutput()
 	if fsckErr != nil {
@@ -1292,7 +1292,7 @@ func TestCompatNative_DirectoryTreeKextMounts(t *testing.T) {
 		t.Fatalf("hdiutil attach: %v\n%s", err, out)
 	}
 	containerDev := parseHdiutilAttachContainer(t, out)
-	t.Cleanup(func() { exec.Command("hdiutil", "detach", "-force", containerDev).Run() })
+	t.Cleanup(func() { detachOrFail(t, containerDev) })
 
 	fsckOut, fsckErr := exec.Command("fsck_apfs", "-n", containerDev).CombinedOutput()
 	if fsckErr != nil {
@@ -1391,7 +1391,7 @@ func TestCompatNative_SymlinkKextReadlink(t *testing.T) {
 		t.Fatalf("hdiutil attach: %v\n%s", err, out)
 	}
 	containerDev := parseHdiutilAttachContainer(t, out)
-	t.Cleanup(func() { exec.Command("hdiutil", "detach", "-force", containerDev).Run() })
+	t.Cleanup(func() { detachOrFail(t, containerDev) })
 
 	fsckOut, fsckErr := exec.Command("fsck_apfs", "-n", containerDev).CombinedOutput()
 	if fsckErr != nil {
@@ -1503,7 +1503,7 @@ func TestCompatNative_XAttrKextReadback(t *testing.T) {
 		t.Fatalf("hdiutil attach: %v\n%s", err, out)
 	}
 	containerDev := parseHdiutilAttachContainer(t, out)
-	t.Cleanup(func() { exec.Command("hdiutil", "detach", "-force", containerDev).Run() })
+	t.Cleanup(func() { detachOrFail(t, containerDev) })
 
 	fsckOut, fsckErr := exec.Command("fsck_apfs", "-n", containerDev).CombinedOutput()
 	if fsckErr != nil {
@@ -1647,7 +1647,7 @@ func TestCompatNative_HardlinkKextSameInode(t *testing.T) {
 		t.Fatalf("hdiutil attach: %v\n%s", err, out)
 	}
 	containerDev := parseHdiutilAttachContainer(t, out)
-	t.Cleanup(func() { exec.Command("hdiutil", "detach", "-force", containerDev).Run() })
+	t.Cleanup(func() { detachOrFail(t, containerDev) })
 
 	fsckOut, fsckErr := exec.Command("fsck_apfs", "-n", containerDev).CombinedOutput()
 	if fsckErr != nil {
@@ -1852,7 +1852,7 @@ func TestCompatNative_DeleteFileKextSeesItGone(t *testing.T) {
 		t.Fatalf("hdiutil attach: %v\n%s", err, out)
 	}
 	containerDev := parseHdiutilAttachContainer(t, out)
-	t.Cleanup(func() { exec.Command("hdiutil", "detach", "-force", containerDev).Run() })
+	t.Cleanup(func() { detachOrFail(t, containerDev) })
 
 	fsckOut, fsckErr := exec.Command("fsck_apfs", "-n", containerDev).CombinedOutput()
 	if fsckErr != nil {
@@ -1956,7 +1956,7 @@ func TestCompatNative_RenameKextRoundTrip(t *testing.T) {
 		t.Fatalf("hdiutil attach: %v\n%s", err, out)
 	}
 	containerDev := parseHdiutilAttachContainer(t, out)
-	t.Cleanup(func() { exec.Command("hdiutil", "detach", "-force", containerDev).Run() })
+	t.Cleanup(func() { detachOrFail(t, containerDev) })
 
 	fsckOut, fsckErr := exec.Command("fsck_apfs", "-n", containerDev).CombinedOutput()
 	if fsckErr != nil {
@@ -2043,7 +2043,7 @@ func TestCompatNative_DeleteDirectoryKextRoundTrip(t *testing.T) {
 		t.Fatalf("hdiutil attach: %v\n%s", err, out)
 	}
 	containerDev := parseHdiutilAttachContainer(t, out)
-	t.Cleanup(func() { exec.Command("hdiutil", "detach", "-force", containerDev).Run() })
+	t.Cleanup(func() { detachOrFail(t, containerDev) })
 
 	fsckOut, fsckErr := exec.Command("fsck_apfs", "-n", containerDev).CombinedOutput()
 	if fsckErr != nil {
@@ -2135,7 +2135,7 @@ func TestCompatNative_OverwriteFileGrowKextRoundTrip(t *testing.T) {
 		t.Fatalf("hdiutil attach: %v\n%s", err, out)
 	}
 	containerDev := parseHdiutilAttachContainer(t, out)
-	t.Cleanup(func() { exec.Command("hdiutil", "detach", "-force", containerDev).Run() })
+	t.Cleanup(func() { detachOrFail(t, containerDev) })
 
 	fsckOut, fsckErr := exec.Command("fsck_apfs", "-n", containerDev).CombinedOutput()
 	if fsckErr != nil {
@@ -2232,7 +2232,7 @@ func TestCompatNative_HardlinkNlink3KextRoundTrip(t *testing.T) {
 		t.Fatalf("hdiutil attach: %v\n%s", err, out)
 	}
 	containerDev := parseHdiutilAttachContainer(t, out)
-	t.Cleanup(func() { exec.Command("hdiutil", "detach", "-force", containerDev).Run() })
+	t.Cleanup(func() { detachOrFail(t, containerDev) })
 
 	fsckOut, fsckErr := exec.Command("fsck_apfs", "-n", containerDev).CombinedOutput()
 	if fsckErr != nil {
@@ -2336,7 +2336,7 @@ func TestCompatNative_AddVolumeKextRoundTrip(t *testing.T) {
 		t.Fatalf("hdiutil attach: %v\n%s", err, out)
 	}
 	containerDev := parseHdiutilAttachContainer(t, out)
-	t.Cleanup(func() { exec.Command("hdiutil", "detach", "-force", containerDev).Run() })
+	t.Cleanup(func() { detachOrFail(t, containerDev) })
 
 	fsckOut, fsckErr := exec.Command("fsck_apfs", "-n", containerDev).CombinedOutput()
 	if fsckErr != nil {
@@ -2455,7 +2455,7 @@ func TestCompatNative_VolumeOMAPSplitKextRoundTrip(t *testing.T) {
 		t.Fatalf("hdiutil attach: %v\n%s", err, out)
 	}
 	containerDev := parseHdiutilAttachContainer(t, out)
-	t.Cleanup(func() { exec.Command("hdiutil", "detach", "-force", containerDev).Run() })
+	t.Cleanup(func() { detachOrFail(t, containerDev) })
 
 	fsckOut, fsckErr := exec.Command("fsck_apfs", "-n", containerDev).CombinedOutput()
 	if fsckErr != nil {

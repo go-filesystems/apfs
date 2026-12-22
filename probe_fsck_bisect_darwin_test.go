@@ -244,7 +244,7 @@ func runFsckAndCaptureError(t *testing.T, path string) string {
 		return fmt.Sprintf("hdiutil-attach-failed: %v", err)
 	}
 	dev := parseHdiutilAttachContainer(t, out)
-	defer exec.Command("hdiutil", "detach", "-force", dev).Run()
+	defer detachOrFail(t, dev)
 
 	fsckCmd := exec.Command("fsck_apfs", "-nld", "-E", "-", dev)
 	fsckOut, _ := fsckCmd.CombinedOutput()

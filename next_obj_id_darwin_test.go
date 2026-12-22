@@ -95,7 +95,7 @@ func TestCompatNative_NextObjIDAfterManyCreatesAndDeletes(t *testing.T) {
 				t.Fatalf("hdiutil attach: %v\n%s", err, out)
 			}
 			dev := parseHdiutilAttachContainer(t, out)
-			t.Cleanup(func() { exec.Command("hdiutil", "detach", "-force", dev).Run() })
+			t.Cleanup(func() { detachOrFail(t, dev) })
 
 			fsckOut, fsckErr := exec.Command("fsck_apfs", "-n", dev).CombinedOutput()
 			t.Logf("fsck_apfs -n (err=%v):\n%s", fsckErr, fsckOut)

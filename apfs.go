@@ -17,6 +17,7 @@ import (
 	"regexp"
 	"runtime"
 	"strings"
+	"time"
 
 	filesystem "github.com/go-filesystems/interface"
 )
@@ -170,6 +171,41 @@ func openContainerAsFilesystemOpts(path string, passphrase []byte, opts Options)
 	return &driver{c: c, v: v}, nil
 }
 
+// hdiutilRun runs hdiutil; replaceable by tests.
+var hdiutilRun = func(args ...string) ([]byte, error) {
+	return exec.Command("hdiutil", args...).CombinedOutput()
+}
+
+// hdiutilBackoff is the pause before retry n (1-based); replaceable by tests.
+var hdiutilBackoff = func(n int) { time.Sleep(time.Duration(n) * time.Second) }
+
+const (
+	hdiutilCreateAttempts = 4
+	hdiutilBusy           = "Resource busy"
+)
+
+// hdiutilCreate runs `hdiutil create` and retries, a bounded number of times,
+// on exactly "Resource busy": hdiutil reports it transiently while the device
+// of a just-detached image is still being released (seen once on the macOS CI
+// runner, apfs main run 50569436097, while the same tree had passed). The
+// partial output file is removed between attempts. Any other error is
+// returned at once; after the last attempt the last error is returned.
+func hdiutilCreate(path string, args []string) ([]byte, error) {
+	var out []byte
+	var err error
+	for n := 1; n <= hdiutilCreateAttempts; n++ {
+		out, err = hdiutilRun(args...)
+		if err == nil || !strings.Contains(string(out), hdiutilBusy) {
+			return out, err
+		}
+		if n < hdiutilCreateAttempts {
+			_ = os.Remove(path)
+			hdiutilBackoff(n)
+		}
+	}
+	return out, err
+}
+
 // FormatAppleDmg creates a real Apple DMG formatted as APFS using `hdiutil`.
 // This is used by diskimage on macOS to produce images mountable by native tools.
 func FormatAppleDmg(path string, sizeBytes int64, cfg FormatConfig) error {
@@ -186,7 +222,7 @@ func FormatAppleDmg(path string, sizeBytes int64, cfg FormatConfig) error {
 		label = "APFS"
 	}
 	args := []string{"create", "-size", sizeArg, "-fs", "APFS", "-volname", label, "-ov", "-format", "UDRW", "-srcfolder", tmpDir, path}
-	out, err := exec.Command("hdiutil", args...).CombinedOutput()
+	out, err := hdiutilCreate(path, args)
 	if err != nil {
 		return fmt.Errorf("apfs: hdiutil create failed: %v: %s", err, strings.TrimSpace(string(out)))
 	}
@@ -195,17 +231,15 @@ func FormatAppleDmg(path string, sizeBytes int64, cfg FormatConfig) error {
 		return fmt.Errorf("apfs: attach failed after create: %v: %s", aerr, strings.TrimSpace(string(out)))
 	}
 	if mp != "" {
-		_ = detachImage(dev, mp)
-		return nil
+		return detachImage(dev, mp)
 	}
 	if dev == "" {
 		return fmt.Errorf("apfs: no device found after attach")
 	}
-	if out, err = exec.Command("diskutil", "eraseVolume", "APFS", label, dev).CombinedOutput(); err == nil {
-		_ = exec.Command("hdiutil", "detach", "-force", dev).Run()
-		return nil
+	if out, err = diskutilRun("eraseVolume", "APFS", label, dev); err == nil {
+		return detachNamed(dev)
 	}
-	out, err = exec.Command("diskutil", "apfs", "createContainer", dev).CombinedOutput()
+	out, err = diskutilRun("apfs", "createContainer", dev)
 	if err != nil {
 		return fmt.Errorf("apfs: diskutil format failed: %v: %s", err, strings.TrimSpace(string(out)))
 	}
@@ -215,17 +249,24 @@ func FormatAppleDmg(path string, sizeBytes int64, cfg FormatConfig) error {
 	if container == "" {
 		container = dev
 	}
-	out, err = exec.Command("diskutil", "apfs", "addVolume", container, "APFS", label).CombinedOutput()
+	out, err = diskutilRun("apfs", "addVolume", container, "APFS", label)
 	if err != nil {
 		return fmt.Errorf("apfs: diskutil addVolume failed: %v: %s", err, strings.TrimSpace(string(out)))
 	}
-	_ = exec.Command("hdiutil", "detach", "-force", container).Run()
-	return nil
+	return detachNamed(container)
+}
+
+// diskutilRun runs diskutil; replaceable by tests.
+var diskutilRun = func(args ...string) ([]byte, error) {
+	return exec.Command("diskutil", args...).CombinedOutput()
 }
 
 // attachImage mounts imagePath via hdiutil and returns the mountpoint
-// + device node. Used by Open's darwin fallback.
-func attachImage(imagePath string) (string, string, error) {
+// + device node. Used by Open's darwin fallback. A variable so tests can
+// force each path of FormatAppleDmg.
+var attachImage = attachImageHdiutil
+
+func attachImageHdiutil(imagePath string) (string, string, error) {
 	cmd := exec.Command("hdiutil", "attach", "-plist", "-nobrowse", "-noautoopen", "-readwrite", imagePath)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
@@ -308,12 +349,74 @@ func attachImage(imagePath string) (string, string, error) {
 	return "", "", fmt.Errorf("apfs: hdiutil attach output parse failed: %s", strings.TrimSpace(string(out)))
 }
 
+const hdiutilDetachAttempts = 4
+
+// devExists reports whether the device node is still there; replaceable by
+// tests.
+var devExists = func(dev string) bool {
+	_, err := os.Stat(dev)
+	return err == nil
+}
+
+// hdiutilDetach detaches dev. The first attempts are plain `hdiutil detach`,
+// which refuses while the volume is in use and so never discards data that is
+// not yet flushed; "Resource busy" is retried with a backoff. Only the LAST
+// attempt adds -force, because by then the image has had the whole backoff
+// (1+2+3 s) to flush and an image that stays attached forever is worse than a
+// forced detach of one that is only slow to release. Any other error is
+// returned at once. A device node that is gone counts as detached.
+func hdiutilDetach(dev string) error {
+	var err error
+	for n := 1; n <= hdiutilDetachAttempts; n++ {
+		args := []string{"detach", dev}
+		if n == hdiutilDetachAttempts {
+			args = []string{"detach", "-force", dev}
+		}
+		var out []byte
+		out, err = hdiutilRun(args...)
+		if err == nil || !devExists(dev) {
+			return nil
+		}
+		err = fmt.Errorf("%v: %s", err, strings.TrimSpace(string(out)))
+		if !strings.Contains(string(out), hdiutilBusy) {
+			return err
+		}
+		if n < hdiutilDetachAttempts {
+			hdiutilBackoff(n)
+		}
+	}
+	return err
+}
+
+// detachNamed is hdiutilDetach with the device named in the error.
+func detachNamed(dev string) error {
+	if err := hdiutilDetach(dev); err != nil {
+		return fmt.Errorf("apfs: detach %s: %w", dev, err)
+	}
+	return nil
+}
+
+// isMountpoint is replaceable by tests.
+var isMountpoint = pathIsMountpoint
+
+// detachImage detaches dev and removes the mountpoint directory. A success
+// from hdiutil is not proof that the volume is unmounted (a vanished device
+// node also counts as detached), so the directory is removed only when it is
+// verified NOT to be a mountpoint, and with os.Remove, which refuses a
+// non-empty directory, never RemoveAll: deleting a still-mounted volume's
+// files is the one thing this function must not do. A still-mounted path is
+// an error and is kept. A failure names the device or the path.
 func detachImage(dev, mountpoint string) error {
 	if dev != "" {
-		exec.Command("hdiutil", "detach", "-force", dev).Run()
+		if err := detachNamed(dev); err != nil {
+			return err
+		}
 	}
 	if mountpoint != "" {
-		os.RemoveAll(mountpoint)
+		if isMountpoint(mountpoint) {
+			return fmt.Errorf("apfs: %s is still a mountpoint after detaching %s; left in place", mountpoint, dev)
+		}
+		os.Remove(mountpoint)
 	}
 	return nil
 }
