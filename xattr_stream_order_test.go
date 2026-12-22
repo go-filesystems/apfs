@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -386,6 +387,113 @@ func TestSetXAttrStreamAppliedWriteReportedFailedKeepsStream(t *testing.T) {
 	}
 	if faults < 5 {
 		t.Fatalf("only %d writes faulted", faults)
+	}
+}
+
+// rollbackReadFault fails the n-th write, then the m-th read that is made
+// while undoNewRecords is on the stack: a read the rollback needs to show the
+// tree is back as it was.
+type rollbackReadFault struct {
+	w          containerWriter
+	r          containerReader
+	n, seen    int
+	m, undoing int
+	writeDone  bool
+	readFired  bool
+}
+
+func (f *rollbackReadFault) WriteAt(p []byte, off int64) (int, error) {
+	f.seen++
+	if f.seen == f.n {
+		f.writeDone = true
+		return 0, errStreamFault
+	}
+	return f.w.WriteAt(p, off)
+}
+
+func (f *rollbackReadFault) ReadAt(p []byte, off int64) (int, error) {
+	if f.writeDone && !f.readFired {
+		pcs := make([]uintptr, 32)
+		frames := runtime.CallersFrames(pcs[:runtime.Callers(2, pcs)])
+		for {
+			fr, more := frames.Next()
+			if strings.HasSuffix(fr.Function, ".undoNewRecords") {
+				f.undoing++
+				if f.undoing == f.m {
+					f.readFired = true
+					return 0, errStreamFault
+				}
+				break
+			}
+			if !more {
+				break
+			}
+		}
+	}
+	return f.r.ReadAt(p, off)
+}
+
+// A read the rollback needs may fail too: it then cannot show the tree is back
+// as it was, so the new extent is leaked, never freed. Every read of the
+// rollback is refused in turn.
+func TestSetXAttrStreamRollbackReadFaultKeepsNewExtent(t *testing.T) {
+	next := bytes.Repeat([]byte{2}, 6000)
+	raw, target := streamFaultImage(t, 150)
+	p := filepath.Join(t.TempDir(), "run.apfs")
+
+	c, v := openImageCopy(t, raw, p)
+	pre := map[string]bool{}
+	for _, e := range extRefEntries(t, c, v) {
+		pre[string(e.key)] = true
+	}
+	if err := v.SetXAttrStream(target, "user.s", next); err != nil {
+		t.Fatal(err)
+	}
+	var first, n uint64
+	for _, e := range extRefEntries(t, c, v) {
+		if !pre[string(e.key)] {
+			first = decodePhysExtKey(e.key)
+			n = binary.LittleEndian.Uint64(e.val[0:8]) & ((uint64(1) << 60) - 1)
+		}
+	}
+	c.Close()
+	if n == 0 {
+		t.Fatal("no new extent found")
+	}
+
+	cases := 0
+	for k := 1; k < 200; k++ {
+		wrote := false
+		for m := 1; m < 40; m++ {
+			c, v := openImageCopy(t, raw, p)
+			fr := &rollbackReadFault{w: c.w, r: c.r, n: k, m: m}
+			c.w, c.r = fr, fr
+			err := v.SetXAttrStream(target, "user.s", next)
+			c.w, c.r = fr.w, fr.r
+			c.Close()
+			wrote = fr.writeDone
+			if !fr.readFired {
+				break
+			}
+			if err == nil {
+				t.Fatalf("write %d, rollback read %d: call succeeded", k, m)
+			}
+			cases++
+			c, _ = reopenImage(t, p)
+			for b := first; b < first+n; b++ {
+				if !blockMarkedAllocated(t, c, b) {
+					t.Errorf("write %d, rollback read %d: block %d of the new extent was freed though the rollback could not complete", k, m, b)
+					break
+				}
+			}
+			c.Close()
+		}
+		if !wrote {
+			break
+		}
+	}
+	if cases < 5 {
+		t.Fatalf("only %d rollback reads were refused; the test proves nothing", cases)
 	}
 }
 
