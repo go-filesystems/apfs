@@ -396,10 +396,16 @@ func detachNamed(dev string) error {
 	return nil
 }
 
-// detachImage detaches dev and removes the mountpoint directory. The
-// mountpoint is removed only after a successful detach: removing it while the
-// image is still mounted would delete the image's files. A failure names the
-// device.
+// isMountpoint is replaceable by tests.
+var isMountpoint = pathIsMountpoint
+
+// detachImage detaches dev and removes the mountpoint directory. A success
+// from hdiutil is not proof that the volume is unmounted (a vanished device
+// node also counts as detached), so the directory is removed only when it is
+// verified NOT to be a mountpoint, and with os.Remove, which refuses a
+// non-empty directory, never RemoveAll: deleting a still-mounted volume's
+// files is the one thing this function must not do. A still-mounted path is
+// an error and is kept. A failure names the device or the path.
 func detachImage(dev, mountpoint string) error {
 	if dev != "" {
 		if err := detachNamed(dev); err != nil {
@@ -407,7 +413,10 @@ func detachImage(dev, mountpoint string) error {
 		}
 	}
 	if mountpoint != "" {
-		os.RemoveAll(mountpoint)
+		if isMountpoint(mountpoint) {
+			return fmt.Errorf("apfs: %s is still a mountpoint after detaching %s; left in place", mountpoint, dev)
+		}
+		os.Remove(mountpoint)
 	}
 	return nil
 }

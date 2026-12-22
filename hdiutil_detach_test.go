@@ -43,6 +43,9 @@ func TestDetach_SuccessFirstTime(t *testing.T) {
 	stubDevExists(t, true)
 	calls, sleeps := stubDetach(t, func(int) ([]byte, error) { return nil, nil })
 	d, mp := newMountDriver(t)
+	if err := os.Remove(mp + "/f"); err != nil { // a detached mountpoint is empty
+		t.Fatal(err)
+	}
 	if err := d.Close(); err != nil {
 		t.Fatal(err)
 	}

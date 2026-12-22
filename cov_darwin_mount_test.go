@@ -10,7 +10,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 )
 
 // requireHdiutil skips the test if hdiutil is unavailable on this
@@ -35,30 +34,19 @@ func requireHdiutil(t *testing.T) {
 // applicable here".
 func mustJudge() bool { return os.Getenv("APFS_REQUIRE_HDIUTIL") != "" }
 
-// detachErr runs `hdiutil detach -force dev` and reports why it could not.
+// detachErr detaches dev with the production policy (hdiutilDetach: plain
+// detach first, "Resource busy" retried with backoff, -force only on the last
+// attempt) and reports why it could not.
 //
 // A device that is not a /dev/disk node (the pre-#82 parser produced
 // "hdiutil:" from the deprecation line) is an error, not something to hand to
-// hdiutil. A detach that fails is retried, then judged by whether the node is
-// still there: a node that is gone means an earlier explicit detach won, so
-// the call is idempotent.
+// hdiutil. A node that is gone means an earlier explicit detach won, so the
+// call is idempotent.
 func detachErr(dev string) error {
 	if !strings.HasPrefix(dev, "/dev/disk") {
 		return fmt.Errorf("refusing to detach %q: not a /dev/disk node", dev)
 	}
-	var out []byte
-	var err error
-	for i := 0; i < 3; i++ {
-		out, err = exec.Command("hdiutil", "detach", "-force", dev).CombinedOutput()
-		if err == nil {
-			return nil
-		}
-		if _, serr := os.Stat(dev); serr != nil {
-			return nil
-		}
-		time.Sleep(time.Second)
-	}
-	return fmt.Errorf("hdiutil detach -force %s: %v: %s", dev, err, bytes.TrimSpace(out))
+	return hdiutilDetach(dev)
 }
 
 // detachOrFail detaches dev and fails the test if the image stays attached,
@@ -101,7 +89,7 @@ func TestApfsFS_MountMode_FullRoundTrip(t *testing.T) {
 	}
 	defer func() {
 		if err := fs.Close(); err != nil {
-			t.Logf("Close (detach): %v", err)
+			t.Errorf("Close (detach): %v", err)
 		}
 	}()
 
