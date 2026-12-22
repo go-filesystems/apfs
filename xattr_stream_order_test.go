@@ -330,6 +330,45 @@ func TestSetXAttrStreamFaultNeverFreesReferencedBlocks(t *testing.T) {
 	}
 }
 
+// The same, over tree shapes in which inserting the J_XATTR record splits a
+// leaf: the split writes the left half and then the right one, so a fault on
+// the second write leaves the left half rewritten and the tree changed. The
+// rollback must see that and leak the new extent rather than free it.
+func TestSetXAttrStreamFaultOnLeafSplitNeverFreesReferencedBlocks(t *testing.T) {
+	next := bytes.Repeat([]byte{2}, 6000)
+	faults := 0
+	for pad := 0; pad < 16; pad += 3 {
+		name := "user.s" + strings.Repeat("n", pad)
+		for filler := 0; filler < 30; filler++ {
+			raw, target := streamImageWithTail(t, 150, filler, name)
+			p := filepath.Join(t.TempDir(), "run.apfs")
+			for k := 1; k < 500; k++ {
+				c, v := openImageCopy(t, raw, p)
+				fw := &nthWriteFault{inner: c.w, n: k}
+				c.w = fw
+				err := v.SetXAttrStream(target, name, next)
+				c.w = fw.inner
+				c.Close()
+				if !fw.fired {
+					if err != nil {
+						t.Fatalf("clean call failed: %v", err)
+					}
+					break
+				}
+				faults++
+				c, v = reopenImage(t, p)
+				if bad := freedButReferenced(t, c, v); len(bad) > 0 {
+					t.Errorf("%s filler=%d write %d: referenced blocks were freed: %v", name, filler, k, bad)
+				}
+				c.Close()
+			}
+		}
+	}
+	if faults == 0 {
+		t.Fatal("no write faulted; the test proves nothing")
+	}
+}
+
 // After a successful replace the old extent is gone: its extent-ref record is
 // removed, its blocks are free in the bitmap, and apfs_fs_alloc_count counts
 // the new blocks only. Disabling the release of the old extent fails this.
