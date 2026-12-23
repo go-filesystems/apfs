@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"testing"
 )
 
@@ -257,6 +258,10 @@ func sweepSplitRefusals(t *testing.T, n int, wantCascade bool) {
 		failed++
 		if err == nil {
 			t.Fatalf("write #%d failed but the insertion reported success", k)
+		}
+		// The error must be the write's own, not a later consequence of it.
+		if !strings.Contains(err.Error(), "injected write failure") {
+			t.Fatalf("write #%d failed but the insertion returned another error: %v", k, err)
 		}
 	}
 	if failed < 3 {
