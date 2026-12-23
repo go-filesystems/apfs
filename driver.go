@@ -492,6 +492,8 @@ func (d *driver) Truncate(path string, newSize int64) error {
 	if d.mountpoint != "" {
 		return os.Truncate(filepath.Join(d.mountpoint, path), newSize)
 	}
+	// The writer is swapped for a journal while a mutation runs under opMu,
+	// so it is read under opMu too.
 	d.opMu.Lock()
 	defer d.opMu.Unlock()
 	if d.c.w == nil {
