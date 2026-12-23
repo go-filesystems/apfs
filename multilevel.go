@@ -1221,7 +1221,7 @@ func (v *Volume) allocateNewTreeNode() (paddr, oid uint64, err error) {
 // CreateFile. allEntries is the merged (existing + new) entry set;
 // leafXID is the xid the new nodes should carry (matches the existing
 // root's xid for in-place edit semantics).
-func (v *Volume) splitRootLeafAndWrite(allEntries []fsLeafKV, rootPaddr, leafXID uint64) error {
+func (v *Volume) splitRootLeafAndWrite(allEntries []fsLeafKV, rootPaddr, leafXID uint64) (retErr error) {
 	bs := v.physicalBlockSize()
 	sortLeafEntries(allEntries)
 	// Partition entries by cumulative byte size; aim for the midpoint.
@@ -1252,6 +1252,10 @@ func (v *Volume) splitRootLeafAndWrite(allEntries []fsLeafKV, rootPaddr, leafXID
 			len(left), len(right), len(allEntries))
 	}
 
+	// Two blocks are allocated: journal them, so that a refusal of the right
+	// one releases the left one (and any later failure undoes the writes).
+	undo := v.beginUndo()
+	defer undo.finish(&retErr)
 	leftPaddr, leftOID, err := v.allocateNewTreeNode()
 	if err != nil {
 		return fmt.Errorf("apfs: splitRootLeaf: alloc left: %w", err)
@@ -2005,7 +2009,7 @@ func (v *Volume) readAllInternalEntries() ([]fsLeafKV, error) {
 // keeps the left half (oid unchanged), a fresh paddr+oid stores the
 // right half, and the parent index node gets a new entry. Returns the
 // rebuilt root (always the FS-tree's apsb.rootTreeOID block).
-func (v *Volume) modifyLeafAtPaddrAndInsert(leafPaddr, leafOID, leafXID uint64, newEntries []fsLeafKV, rootPaddr uint64) error {
+func (v *Volume) modifyLeafAtPaddrAndInsert(leafPaddr, leafOID, leafXID uint64, newEntries []fsLeafKV, rootPaddr uint64) (retErr error) {
 	bs := v.physicalBlockSize()
 	rawLeaf, err := v.c.readBlock(leafPaddr)
 	if err != nil {
@@ -2081,6 +2085,12 @@ func (v *Volume) modifyLeafAtPaddrAndInsert(leafPaddr, leafOID, leafXID uint64, 
 	if !leafFitsCheck(left, int(bs), false) || !leafFitsCheck(right, int(bs), false) {
 		return fmt.Errorf("apfs: leaf split halves still overflow (left=%d, right=%d)", len(left), len(right))
 	}
+	// The split allocates the right leaf, then (in insertSiblingIntoParent)
+	// every node of the cascade. The tree is updated in place, so journal the
+	// writes: a refusal anywhere in the split puts the image, the allocation
+	// bitmap and the counters back as they were, whichever allocation fails.
+	undo := v.beginUndo()
+	defer undo.finish(&retErr)
 	rightPaddr, rightOID, err := v.allocateNewTreeNode()
 	if err != nil {
 		return fmt.Errorf("apfs: splitLeaf: alloc right: %w", err)
@@ -2258,22 +2268,23 @@ func (v *Volume) insertSiblingIntoParent(leftFirstKey []byte, leftChildOID uint6
 		if !leafFitsCheck(leftHalf, int(bs), false) || !leafFitsCheck(rightHalf, int(bs), false) {
 			return fmt.Errorf("apfs: splitLeaf: internal split halves overflow (left=%d, right=%d)", len(leftHalf), len(rightHalf))
 		}
+		// Allocate a fresh oid+paddr for the RIGHT half BEFORE the first
+		// write: a refused allocation must leave this node as it was.
+		newRightPaddr, newRightOID, err := v.allocateNewTreeNode()
+		if err != nil {
+			return fmt.Errorf("apfs: splitLeaf: alloc internal right at level %d: %w", node.level, err)
+		}
 		// Rewrite this internal node's paddr with the LEFT half.
 		leftBlock, err := emitFSTreeInternalExplicit(leftHalf, int(bs), ref.oid, rootXID, node.level, false, 0, 0, 0, 0)
 		if err != nil {
 			return fmt.Errorf("apfs: splitLeaf: emit internal left at level %d: %w", node.level, err)
 		}
-		if _, err := v.c.w.WriteAt(leftBlock, int64(ref.paddr*bs)); err != nil {
-			return fmt.Errorf("apfs: splitLeaf: write internal left at level %d: %w", node.level, err)
-		}
-		// Allocate a fresh oid+paddr for the RIGHT half.
-		newRightPaddr, newRightOID, err := v.allocateNewTreeNode()
-		if err != nil {
-			return fmt.Errorf("apfs: splitLeaf: alloc internal right at level %d: %w", node.level, err)
-		}
 		rightBlock, err := emitFSTreeInternalExplicit(rightHalf, int(bs), newRightOID, rootXID, node.level, false, 0, 0, 0, 0)
 		if err != nil {
 			return fmt.Errorf("apfs: splitLeaf: emit internal right at level %d: %w", node.level, err)
+		}
+		if _, err := v.c.w.WriteAt(leftBlock, int64(ref.paddr*bs)); err != nil {
+			return fmt.Errorf("apfs: splitLeaf: write internal left at level %d: %w", node.level, err)
 		}
 		if _, err := v.c.w.WriteAt(rightBlock, int64(newRightPaddr*bs)); err != nil {
 			return fmt.Errorf("apfs: splitLeaf: write internal right at level %d: %w", node.level, err)
