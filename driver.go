@@ -337,11 +337,13 @@ func (d *driver) WriteFile(path string, data []byte, perm os.FileMode) error {
 	if d.mountpoint != "" {
 		return mountModeWriteFile(d.mountpoint, path, data, perm)
 	}
+	// The writer is swapped for a journal while a mutation runs under opMu,
+	// so it is read under opMu too.
+	d.opMu.Lock()
+	defer d.opMu.Unlock()
 	if d.c.w == nil {
 		return ErrReadOnly
 	}
-	d.opMu.Lock()
-	defer d.opMu.Unlock()
 	defer d.invalidatePathCache()
 	parent, name := splitParent(path)
 	if name == "" {
@@ -422,11 +424,13 @@ func (d *driver) Symlink(target, linkPath string) error {
 	if d.mountpoint != "" {
 		return os.Symlink(target, filepath.Join(d.mountpoint, linkPath))
 	}
+	// The writer is swapped for a journal while a mutation runs under opMu,
+	// so it is read under opMu too.
+	d.opMu.Lock()
+	defer d.opMu.Unlock()
 	if d.c.w == nil {
 		return ErrReadOnly
 	}
-	d.opMu.Lock()
-	defer d.opMu.Unlock()
 	defer d.invalidatePathCache()
 	parent, name := splitParent(linkPath)
 	if name == "" {
@@ -451,11 +455,13 @@ func (d *driver) Link(oldPath, newPath string) error {
 	if d.mountpoint != "" {
 		return os.Link(filepath.Join(d.mountpoint, oldPath), filepath.Join(d.mountpoint, newPath))
 	}
+	// The writer is swapped for a journal while a mutation runs under opMu,
+	// so it is read under opMu too.
+	d.opMu.Lock()
+	defer d.opMu.Unlock()
 	if d.c.w == nil {
 		return ErrReadOnly
 	}
-	d.opMu.Lock()
-	defer d.opMu.Unlock()
 	defer d.invalidatePathCache()
 	srcOID, srcIno, err := d.resolvePath(oldPath)
 	if err != nil {
@@ -486,14 +492,14 @@ func (d *driver) Truncate(path string, newSize int64) error {
 	if d.mountpoint != "" {
 		return os.Truncate(filepath.Join(d.mountpoint, path), newSize)
 	}
+	d.opMu.Lock()
+	defer d.opMu.Unlock()
 	if d.c.w == nil {
 		return ErrReadOnly
 	}
 	if newSize < 0 {
 		return fmt.Errorf("apfs: Truncate: negative size %d", newSize)
 	}
-	d.opMu.Lock()
-	defer d.opMu.Unlock()
 	defer d.invalidatePathCache()
 	oid, ino, err := d.resolvePath(path)
 	if err != nil {
@@ -524,11 +530,13 @@ func (d *driver) GrowTo(newSizeBytes int64) error {
 	if d.mountpoint != "" {
 		return fmt.Errorf("apfs: GrowTo: not supported in mount-backed mode")
 	}
+	// The writer is swapped for a journal while a mutation runs under opMu,
+	// so it is read under opMu too.
+	d.opMu.Lock()
+	defer d.opMu.Unlock()
 	if d.c.w == nil {
 		return ErrReadOnly
 	}
-	d.opMu.Lock()
-	defer d.opMu.Unlock()
 	defer d.invalidatePathCache()
 	return d.c.Grow(newSizeBytes)
 }
@@ -539,11 +547,13 @@ func (d *driver) Resize(newSize int64) error {
 	if d.mountpoint != "" {
 		return fmt.Errorf("apfs: Resize: not supported in mount-backed mode")
 	}
+	// The writer is swapped for a journal while a mutation runs under opMu,
+	// so it is read under opMu too.
+	d.opMu.Lock()
+	defer d.opMu.Unlock()
 	if d.c.w == nil {
 		return ErrReadOnly
 	}
-	d.opMu.Lock()
-	defer d.opMu.Unlock()
 	defer d.invalidatePathCache()
 	return d.c.Resize(newSize)
 }
@@ -554,11 +564,13 @@ func (d *driver) MkDir(path string, perm os.FileMode) error {
 	if d.mountpoint != "" {
 		return mountModeMkDir(d.mountpoint, path, perm)
 	}
+	// The writer is swapped for a journal while a mutation runs under opMu,
+	// so it is read under opMu too.
+	d.opMu.Lock()
+	defer d.opMu.Unlock()
 	if d.c.w == nil {
 		return ErrReadOnly
 	}
-	d.opMu.Lock()
-	defer d.opMu.Unlock()
 	return d.mkdirLocked(path, perm)
 }
 
@@ -614,11 +626,13 @@ func (d *driver) DeleteFile(path string) error {
 	if d.mountpoint != "" {
 		return mountModeDeleteFile(d.mountpoint, path)
 	}
+	// The writer is swapped for a journal while a mutation runs under opMu,
+	// so it is read under opMu too.
+	d.opMu.Lock()
+	defer d.opMu.Unlock()
 	if d.c.w == nil {
 		return ErrReadOnly
 	}
-	d.opMu.Lock()
-	defer d.opMu.Unlock()
 	return d.deleteFileLocked(path)
 }
 
@@ -641,11 +655,13 @@ func (d *driver) DeleteDir(path string) error {
 	if d.mountpoint != "" {
 		return mountModeDeleteDir(d.mountpoint, path)
 	}
+	// The writer is swapped for a journal while a mutation runs under opMu,
+	// so it is read under opMu too.
+	d.opMu.Lock()
+	defer d.opMu.Unlock()
 	if d.c.w == nil {
 		return ErrReadOnly
 	}
-	d.opMu.Lock()
-	defer d.opMu.Unlock()
 	return d.deleteDirLocked(path)
 }
 
@@ -701,11 +717,13 @@ func (d *driver) Rename(oldPath, newPath string) error {
 	if d.mountpoint != "" {
 		return mountModeRename(d.mountpoint, oldPath, newPath)
 	}
+	// The writer is swapped for a journal while a mutation runs under opMu,
+	// so it is read under opMu too.
+	d.opMu.Lock()
+	defer d.opMu.Unlock()
 	if d.c.w == nil {
 		return ErrReadOnly
 	}
-	d.opMu.Lock()
-	defer d.opMu.Unlock()
 	defer d.invalidatePathCache()
 	oldParent, oldName := splitParent(oldPath)
 	newParent, newName := splitParent(newPath)
