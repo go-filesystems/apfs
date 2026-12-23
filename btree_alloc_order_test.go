@@ -237,6 +237,31 @@ func sweepSplitRefusals(t *testing.T, n int, wantCascade bool) {
 	if refused != len(nodeBlocks) {
 		t.Fatalf("refused %d of %d budgets", refused, len(nodeBlocks))
 	}
+	if !wantCascade {
+		return
+	}
+	// A write that fails anywhere in the insertion (the left half of the split
+	// inner node included) must come back as an error, never be swallowed.
+	failed := 0
+	for k := 1; k < 500; k++ {
+		c, v := openImageCopy(t, raw, work)
+		fw := &failNthWriter{inner: c.w, failAt: k}
+		c.w = fw
+		err := insertTreeRecords(v, recs, func(_ fsLeafKV, ins func() error) error { return ins() })
+		fired := fw.fired
+		c.w = fw.inner
+		c.Close()
+		if !fired {
+			break
+		}
+		failed++
+		if err == nil {
+			t.Fatalf("write #%d failed but the insertion reported success", k)
+		}
+	}
+	if failed < 3 {
+		t.Fatalf("only %d writes were failed, want the whole cascade", failed)
+	}
 }
 
 // The first split of the root leaf: a refusal of the right leaf must release the
