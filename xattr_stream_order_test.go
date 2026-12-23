@@ -87,6 +87,28 @@ func freedButReferenced(t *testing.T, c *Container, v *Volume) []string {
 			}
 		}
 	}
+	// The same holds for the file-extent records of the FS tree: a stale-root
+	// rollback frees an extent whose J_FILE_EXTENT is on disk, and no extent-ref
+	// record shows it.
+	bs := uint64(v.physicalBlockSize())
+	err := v.traverseFSTree(func(k, val []byte) error {
+		if len(k) < 8 || binary.LittleEndian.Uint64(k[0:8])>>60 != 8 {
+			return nil
+		}
+		ext, ok := decodeFileExtent(k, val)
+		if !ok {
+			return nil
+		}
+		for b := ext.physBlock; b < ext.physBlock+(ext.length+bs-1)/bs; b++ {
+			if !blockMarkedAllocated(t, c, b) {
+				bad = append(bad, fmt.Sprintf("block %d of the file extent at %d", b, ext.physBlock))
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
 	return bad
 }
 
@@ -688,5 +710,271 @@ func TestSetXAttrStreamRollbackWithoutRootKeepsNewExtent(t *testing.T) {
 		if cases == 0 {
 			t.Fatalf("sameBlock=%v: no write failure was followed by a refused rollback write; the test proves nothing", sameBlock)
 		}
+	}
+}
+
+// leafRootImage builds an image whose FS-tree root is still a single leaf
+// after `files` files and the target file; it reports false when that many
+// files no longer fit one leaf.
+func leafRootImage(t *testing.T, files, targetPad int) ([]byte, uint64, bool) {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "base.apfs")
+	if err := os.WriteFile(path, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := FormatContainer(path, 1<<23, "LR"); err != nil {
+		t.Fatal(err)
+	}
+	c, v := reopenImage(t, path)
+	for i := 0; i < files; i++ {
+		if _, err := v.CreateFile(2, fmt.Sprintf("f%05d-%s", i, strings.Repeat("n", 40)), []byte("x")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	target, err := v.CreateFile(2, "t"+strings.Repeat("t", targetPad)+".txt", []byte("t"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	leaf := v.rootNode.IsLeaf()
+	if err := c.Close(); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return raw, target, leaf
+}
+
+// A single-leaf FS tree whose three new records overflow the leaf must split;
+// when the allocator refuses that split nothing was written, so the new
+// extent is released and the image is exactly as it was.
+func TestSetXAttrStreamRefusedFirstLeafSplitReleasesNewExtent(t *testing.T) {
+	next := bytes.Repeat([]byte{2}, 6000)
+	refusals := 0
+	for i := 0; i < 12*31; i++ {
+		files, pad := 1+i/31, (i%31)*13
+		raw, target, leaf := leafRootImage(t, files, pad)
+		if !leaf {
+			continue
+		}
+		p := filepath.Join(t.TempDir(), "run.apfs")
+		c, v := openImageCopy(t, raw, p)
+		if err := v.SetXAttrStream(target, "user.s", next); err != nil {
+			t.Fatal(err)
+		}
+		split := !v.rootNode.IsLeaf()
+		end := v.allocCursor
+		realCount := c.sb.blockCount
+		c.Close()
+		if !split {
+			continue
+		}
+		for k := uint64(1); k < 5; k++ {
+			c, v := openImageCopy(t, raw, p)
+			before := readAllocState(t, c, v)
+			c.sb.blockCount = end - k
+			err := v.SetXAttrStream(target, "user.s", next)
+			c.sb.blockCount = realCount
+			if err == nil {
+				c.Close()
+				continue
+			}
+			if !errors.Is(err, ErrNoSpace) {
+				c.Close()
+				t.Fatalf("files=%d limit=end-%d: err = %v, want ErrNoSpace", files, k, err)
+			}
+			if !strings.Contains(err.Error(), ": alloc ") || strings.Contains(err.Error(), "extentref") {
+				c.Close()
+				continue
+			}
+			refusals++
+			after := readAllocState(t, c, v)
+			// The new extent's blocks are free again. A left node that
+			// splitRootLeafAndWrite had already taken when the right one was
+			// refused stays allocated: a leak of that function, not of this
+			// one, and the only block allowed to differ.
+			leaked := 0
+			for i := range after.bitmap {
+				for b := after.bitmap[i] &^ before.bitmap[i]; b != 0; b &= b - 1 {
+					leaked++
+				}
+				if before.bitmap[i]&^after.bitmap[i] != 0 {
+					t.Errorf("files=%d limit=end-%d: a block was freed under a live record", files, k)
+				}
+			}
+			if leaked > 1 {
+				t.Errorf("files=%d limit=end-%d: %d blocks stay allocated after the refused split, the new extent among them (%v)", files, k, leaked, err)
+			}
+			if int(after.allocCnt-before.allocCnt) != leaked {
+				t.Errorf("files=%d limit=end-%d: alloc count %d -> %d with %d leaked blocks", files, k, before.allocCnt, after.allocCnt, leaked)
+			}
+			if after.extRef != before.extRef || after.fsRecs != before.fsRecs {
+				t.Errorf("files=%d limit=end-%d: a refused split changed the image: ext-ref %v -> %v, alloc count %d -> %d, fs records %d -> %d",
+					files, k, before.extRef == after.extRef, after.extRef != before.extRef, before.allocCnt, after.allocCnt, before.fsRecs, after.fsRecs)
+			}
+			c.Close()
+		}
+	}
+	if refusals == 0 {
+		t.Fatal("no refused split of a single-leaf tree: the test proves nothing")
+	}
+}
+
+// An insert whose last write reached the disk but was reported as failed
+// (the split of a leaf, whose sibling entry is written into the root) leaves
+// the in-memory root stale. The rollback must reload it: it must not conclude
+// from a stale root that the new file extent is absent and free blocks that
+// the tree still references. Every write is faulted, over tree shapes that
+// make the stream's records split a leaf.
+func TestSetXAttrStreamAppliedSplitWriteReportedFailedKeepsExtents(t *testing.T) {
+	old := bytes.Repeat([]byte{1}, 5000)
+	next := bytes.Repeat([]byte{2}, 6000)
+	faults := 0
+	for _, pad := range []int{0, 4, 8, 12} {
+		name := "user.s" + strings.Repeat("n", pad)
+		for filler := 0; filler < 14; filler++ {
+			raw, target := streamImageWithTail(t, 150, filler, name)
+			p := filepath.Join(t.TempDir(), "run.apfs")
+			for k := 1; k < 200; k++ {
+				c, v := openImageCopy(t, raw, p)
+				fw := &lateWriteFault{inner: c.w, n: k}
+				c.w = fw
+				err := v.SetXAttrStream(target, name, next)
+				c.w = fw.inner
+				c.Close()
+				if !fw.fired {
+					if err != nil {
+						t.Fatalf("clean call failed: %v", err)
+					}
+					break
+				}
+				faults++
+				c, v = reopenImage(t, p)
+				if bad := freedButReferenced(t, c, v); len(bad) > 0 {
+					t.Errorf("%s filler=%d write %d: referenced blocks were freed: %v", name, filler, k, bad)
+				}
+				if _, body := streamXAttr(t, v, target, name); !bytes.Equal(body, old) && !bytes.Equal(body, next) {
+					t.Errorf("%s filler=%d write %d: xattr reads %d bytes, neither the old nor the new payload", name, filler, k, len(body))
+				}
+				c.Close()
+			}
+		}
+	}
+	if faults < 50 {
+		t.Fatalf("only %d writes faulted", faults)
+	}
+}
+
+// fnReadFault fails the first read made while a function whose name ends in fn
+// is on the stack.
+type fnReadFault struct {
+	r     containerReader
+	fn    string
+	fired bool
+}
+
+func (f *fnReadFault) ReadAt(p []byte, off int64) (int, error) {
+	if !f.fired {
+		pcs := make([]uintptr, 32)
+		frames := runtime.CallersFrames(pcs[:runtime.Callers(2, pcs)])
+		for {
+			fr, more := frames.Next()
+			if strings.HasSuffix(fr.Function, f.fn) {
+				f.fired = true
+				return 0, errStreamFault
+			}
+			if !more {
+				break
+			}
+		}
+	}
+	return f.r.ReadAt(p, off)
+}
+
+// When the allocator refuses the first split of a single-leaf tree and the
+// re-read of the root, which shows nothing was written, itself fails, the new
+// extent cannot be shown unreferenced: it is leaked, never released. Without
+// the fault the same refusal releases it.
+func TestSetXAttrStreamRefusedSplitUnreadableRootKeepsNewExtent(t *testing.T) {
+	next := bytes.Repeat([]byte{2}, 6000)
+	cases := 0
+	for i := 0; i < 12*31 && cases < 3; i++ {
+		files, pad := 1+i/31, (i%31)*13
+		raw, target, leaf := leafRootImage(t, files, pad)
+		if !leaf {
+			continue
+		}
+		p := filepath.Join(t.TempDir(), "run.apfs")
+		c, v := openImageCopy(t, raw, p)
+		if err := v.SetXAttrStream(target, "user.s", next); err != nil {
+			t.Fatal(err)
+		}
+		split := !v.rootNode.IsLeaf()
+		end := v.allocCursor
+		realCount := c.sb.blockCount
+		c.Close()
+		if !split {
+			continue
+		}
+		for k := uint64(1); k < 5; k++ {
+			run := func(fault bool) (allocState, allocState, error, bool) {
+				c, v := openImageCopy(t, raw, p)
+				defer c.Close()
+				before := readAllocState(t, c, v)
+				fr := &fnReadFault{r: c.r, fn: ".splitRefusedUnchanged"}
+				if fault {
+					c.r = fr
+				}
+				c.sb.blockCount = end - k
+				err := v.SetXAttrStream(target, "user.s", next)
+				c.sb.blockCount = realCount
+				c.r = fr.r
+				return before, readAllocState(t, c, v), err, fr.fired
+			}
+			before, after, err, _ := run(false)
+			if err == nil || !errors.Is(err, ErrNoSpace) || !strings.Contains(err.Error(), ": alloc ") || strings.Contains(err.Error(), "extentref") {
+				continue
+			}
+			fbefore, fafter, ferr, fired := run(true)
+			if !fired {
+				continue
+			}
+			cases++
+			if ferr == nil {
+				t.Fatalf("files=%d limit=end-%d: call succeeded", files, k)
+			}
+			leakedFree, leakedFault := 0, 0
+			for j := range after.bitmap {
+				for b := after.bitmap[j] &^ before.bitmap[j]; b != 0; b &= b - 1 {
+					leakedFree++
+				}
+				for b := fafter.bitmap[j] &^ fbefore.bitmap[j]; b != 0; b &= b - 1 {
+					leakedFault++
+				}
+			}
+			if leakedFault < leakedFree+2 {
+				t.Errorf("files=%d limit=end-%d: %d blocks stay allocated with an unreadable root, %d without: the new extent was released", files, k, leakedFault, leakedFree)
+			}
+		}
+	}
+	if cases == 0 {
+		t.Fatal("no refused split with a read fault: the test proves nothing")
+	}
+}
+
+// newRecordsAbsent answers false for a record that is in the tree.
+func TestNewRecordsAbsentSeesPresentRecord(t *testing.T) {
+	raw, _ := streamImageWithTail(t, 150, 2, "user.s")
+	c, v := openImageCopy(t, raw, filepath.Join(t.TempDir(), "run.apfs"))
+	defer c.Close()
+	name := "f00000-" + strings.Repeat("n", 40)
+	present := fsLeafKV{key: encodeDrecKey(2, name)}
+	absent := fsLeafKV{key: encodeDrecKey(2, "no-such-file")}
+	if !v.newRecordsAbsent([]fsLeafKV{absent}) {
+		t.Error("an absent record reported present")
+	}
+	if v.newRecordsAbsent([]fsLeafKV{absent, present}) {
+		t.Error("a present record reported absent")
 	}
 }

@@ -47,8 +47,12 @@ import (
 // J_FILE_EXTENT + J_DSTREAM_ID records (under the previous
 // xattr_obj_id) removed and the old extent released (extent-ref
 // record, bitmap, allocation count). A replace therefore needs room
-// for the old AND the new payload at once: a refusal (ErrNoSpace)
-// leaves the old xattr as it was. An
+// for the old AND the new payload at once: a refusal (ErrNoSpace) of the
+// extent allocation, or of the first leaf split of a single-leaf tree, leaves
+// the old xattr as it was. In a tree of three or more levels a refused split
+// of an inner node can fail after its left half was written (a known gap of
+// insertSiblingIntoParent, out of scope here), so no stronger promise is made
+// there: the extent is then leaked, never freed under a live record. An
 // existing embedded xattr of the same name is rejected — call
 // SetXAttr (or delete first) for that case.
 func (v *Volume) SetXAttrStream(targetOID uint64, name string, payload []byte) error {
@@ -289,7 +293,12 @@ func (v *Volume) writeStreamRecords(newRecords []fsLeafKV, toRemoveKeys [][]byte
 			}
 			return false, v.reloadRoot(rootPaddr)
 		}
-		return false, v.splitRootLeafAndWrite(all, rootPaddr, leafXID)
+		if err := v.splitRootLeafAndWrite(all, rootPaddr, leafXID); err != nil {
+			// The split writes the root last: a refusal before that leaves the
+			// old leaf in place, which a fresh look at the tree shows.
+			return v.splitRefusedUnchanged(newRecords, oldXVal, oldFound, rootPaddr), err
+		}
+		return false, nil
 	}
 	for i, rec := range newRecords {
 		leafPaddr, leafOID, _, err := v.descendToLeafForKey(rec.key)
@@ -324,16 +333,18 @@ func (v *Volume) writeStreamRecords(newRecords []fsLeafKV, toRemoveKeys [][]byte
 // whether the tree is back to its prior content; any doubt answers false.
 func (v *Volume) undoNewRecords(newRecords []fsLeafKV, failed int, oldXVal []byte, oldFound bool, rootPaddr, leafXID uint64) bool {
 	last := len(newRecords) - 1
+	// The in-memory root may be stale: a root write that landed on disk but was
+	// reported as failed (or whose reload failed) leaves it describing the tree
+	// as it was. Descend from what the disk holds.
+	if err := v.reloadRoot(rootPaddr); err != nil {
+		return false
+	}
 	if failed == last {
 		// The J_XATTR insertion itself failed and may have been applied all the
 		// same (a write that landed but was reported as failed). Then the name
 		// already switches to the new stream, whose records must stay: undo
 		// nothing.
-		if err := v.refreshRoot(rootPaddr); err != nil {
-			return false
-		}
-		cur, found, err := v.lookupExisting(newRecords[last].key)
-		if err != nil || found != oldFound || !bytes.Equal(cur, oldXVal) {
+		if !v.xattrUnchanged(newRecords[last].key, oldXVal, oldFound) {
 			return false
 		}
 	}
@@ -345,7 +356,38 @@ func (v *Volume) undoNewRecords(newRecords []fsLeafKV, failed int, oldXVal []byt
 	if err := v.refreshRoot(rootPaddr); err != nil {
 		return false
 	}
+	// Trust nothing but a fresh look: true only when no new record is left.
+	return v.newRecordsAbsent(newRecords[:last])
+}
+
+// xattrUnchanged reports whether the J_XATTR record under key still holds what
+// it held before the replace; any doubt (an unreadable lookup) answers false.
+func (v *Volume) xattrUnchanged(key, oldXVal []byte, oldFound bool) bool {
+	cur, found, err := v.lookupExisting(key)
+	return err == nil && found == oldFound && bytes.Equal(cur, oldXVal)
+}
+
+// newRecordsAbsent reports whether none of the records is in the tree; any
+// doubt (an unreadable lookup) answers false.
+func (v *Volume) newRecordsAbsent(recs []fsLeafKV) bool {
+	for _, rec := range recs {
+		if _, found, err := v.lookupExisting(rec.key); err != nil || found {
+			return false
+		}
+	}
 	return true
+}
+
+// splitRefusedUnchanged reports, after splitRootLeafAndWrite failed, whether
+// the tree provably holds none of the new records and the old J_XATTR: the
+// root is re-read from disk (a split whose root write landed must not be
+// mistaken for a refusal) and each new key is looked up.
+func (v *Volume) splitRefusedUnchanged(newRecords []fsLeafKV, oldXVal []byte, oldFound bool, rootPaddr uint64) bool {
+	if err := v.reloadRoot(rootPaddr); err != nil {
+		return false
+	}
+	last := len(newRecords) - 1
+	return v.newRecordsAbsent(newRecords[:last]) && v.xattrUnchanged(newRecords[last].key, oldXVal, oldFound)
 }
 
 // removeKeyByDescent finds the leaf holding key and removes the key from it.
