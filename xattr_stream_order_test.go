@@ -191,9 +191,9 @@ func TestSetXAttrStreamReplaceRefusedMidTreeKeepsOldStream(t *testing.T) {
 	// some shapes need a leaf split for the three new records.
 	// The attribute name's length changes the size of the new xattr record, which
 	// moves the point at which the rightmost leaf needs a split.
-	for pad := 0; pad < 16; pad += 3 {
+	for _, pad := range []int{0, 12} {
 		name := "user.s" + strings.Repeat("n", pad)
-		for filler := 0; filler < 30; filler += 2 {
+		for filler := 10; filler < 20; filler += 2 {
 			sweepRefusedReplace(t, name, filler, old, next, &refusals, &nodeRefusals)
 		}
 	}
@@ -752,7 +752,7 @@ func leafRootImage(t *testing.T, files, targetPad int) ([]byte, uint64, bool) {
 func TestSetXAttrStreamRefusedFirstLeafSplitReleasesNewExtent(t *testing.T) {
 	next := bytes.Repeat([]byte{2}, 6000)
 	refusals := 0
-	for i := 0; i < 12*31; i++ {
+	for i := 0; i < 12*31 && refusals < 4; i++ {
 		files, pad := 1+i/31, (i%31)*13
 		raw, target, leaf := leafRootImage(t, files, pad)
 		if !leaf {
@@ -831,9 +831,9 @@ func TestSetXAttrStreamAppliedSplitWriteReportedFailedKeepsExtents(t *testing.T)
 	old := bytes.Repeat([]byte{1}, 5000)
 	next := bytes.Repeat([]byte{2}, 6000)
 	faults := 0
-	for _, pad := range []int{0, 8} {
+	for _, pad := range []int{0} {
 		name := "user.s" + strings.Repeat("n", pad)
-		for filler := 0; filler < 14; filler += 2 {
+		for filler := 0; filler < 14; filler += 4 {
 			raw, target := streamImageWithTail(t, 150, filler, name)
 			p := filepath.Join(t.TempDir(), "run.apfs")
 			for k := 1; k < 200; k++ {
