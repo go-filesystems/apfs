@@ -49,10 +49,10 @@ import (
 // record, bitmap, allocation count). A replace therefore needs room
 // for the old AND the new payload at once: a refusal (ErrNoSpace) of the
 // extent allocation, or of the first leaf split of a single-leaf tree, leaves
-// the old xattr as it was. In a tree of three or more levels a refused split
-// of an inner node can fail after its left half was written (a known gap of
-// insertSiblingIntoParent, out of scope here), so no stronger promise is made
-// there: the extent is then leaked, never freed under a live record. An
+// the old xattr as it was. A refused split of an inner node allocates before
+// it writes and rolls its allocations back, so it leaves the tree unchanged
+// too; a failure after the tree changed leaks the extent, never frees it
+// under a live record. An
 // existing embedded xattr of the same name is rejected — call
 // SetXAttr (or delete first) for that case.
 func (v *Volume) SetXAttrStream(targetOID uint64, name string, payload []byte) error {
