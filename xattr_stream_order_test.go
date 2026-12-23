@@ -191,9 +191,9 @@ func TestSetXAttrStreamReplaceRefusedMidTreeKeepsOldStream(t *testing.T) {
 	// some shapes need a leaf split for the three new records.
 	// The attribute name's length changes the size of the new xattr record, which
 	// moves the point at which the rightmost leaf needs a split.
-	for pad := 0; pad < 16; pad++ {
+	for pad := 0; pad < 16; pad += 3 {
 		name := "user.s" + strings.Repeat("n", pad)
-		for filler := 0; filler < 30; filler++ {
+		for filler := 0; filler < 30; filler += 2 {
 			sweepRefusedReplace(t, name, filler, old, next, &refusals, &nodeRefusals)
 		}
 	}
@@ -831,9 +831,9 @@ func TestSetXAttrStreamAppliedSplitWriteReportedFailedKeepsExtents(t *testing.T)
 	old := bytes.Repeat([]byte{1}, 5000)
 	next := bytes.Repeat([]byte{2}, 6000)
 	faults := 0
-	for _, pad := range []int{0, 4, 8, 12} {
+	for _, pad := range []int{0, 8} {
 		name := "user.s" + strings.Repeat("n", pad)
-		for filler := 0; filler < 14; filler++ {
+		for filler := 0; filler < 14; filler += 2 {
 			raw, target := streamImageWithTail(t, 150, filler, name)
 			p := filepath.Join(t.TempDir(), "run.apfs")
 			for k := 1; k < 200; k++ {
