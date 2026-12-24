@@ -578,17 +578,22 @@ func (c *Container) markBlocksFreed(block, count uint64) error {
 	if !loc.contains(block, count) {
 		return nil
 	}
-	dirty := false
+	var cleared []uint64
 	for i := uint64(0); i < count; i++ {
 		idx := block - loc.chunkAddr + i
 		byteIdx := idx / 8
 		bit := uint8(1) << (idx % 8)
 		if loc.bitmap[byteIdx]&bit != 0 {
 			loc.bitmap[byteIdx] &^= bit
-			dirty = true
+			cleared = append(cleared, block+i)
 		}
 	}
-	if dirty {
+	if len(cleared) > 0 {
+		// Pin BEFORE the write: a block allocated before the journal and freed
+		// here must keep its pre-image even if it is reallocated later.
+		for _, b := range cleared {
+			c.journalFree(b)
+		}
 		if _, err := c.w.WriteAt(loc.bitmap, int64(loc.bitmapPaddr*uint64(c.sb.blockSize))); err != nil {
 			return fmt.Errorf("apfs: free: write chunk bitmap: %w", err)
 		}

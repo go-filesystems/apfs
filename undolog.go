@@ -27,6 +27,23 @@ type undoWriter struct {
 	r   containerReader
 	w   containerWriter
 	log []undoEntry
+	// slab backs the pre-images; entries slice into it.
+	slab []byte
+
+	// bs is the container block size (0 disables the fresh-block skip).
+	bs uint64
+	// fresh holds the blocks that markBlocksAllocated flipped from free to
+	// allocated, in the chunk bitmap, since this journal began. A write that
+	// lies wholly inside such blocks needs no pre-image: the rollback writes
+	// the bitmap pre-image back (the bitmap write itself is journalled, and a
+	// bitmap block is never fresh), which frees the block again, so whatever
+	// it held is unreachable and irrelevant.
+	fresh map[uint64]struct{}
+	// pinned holds the blocks that were ALLOCATED when the journal began and
+	// were freed since. Their content must survive a rollback (the rollback
+	// makes them allocated again), so a reallocation of one inside the journal
+	// does not make it fresh.
+	pinned map[uint64]struct{}
 }
 
 type undoEntry struct {
@@ -34,14 +51,89 @@ type undoEntry struct {
 	pre []byte
 }
 
+// noteAlloc records that block went from free to allocated in the bitmap.
+func (u *undoWriter) noteAlloc(block uint64) {
+	if _, p := u.pinned[block]; p {
+		return
+	}
+	if u.fresh == nil {
+		u.fresh = make(map[uint64]struct{})
+	}
+	u.fresh[block] = struct{}{}
+}
+
+// noteFree records that block went from allocated to free in the bitmap. A
+// fresh block stays fresh: it was free when the journal began.
+func (u *undoWriter) noteFree(block uint64) {
+	if _, f := u.fresh[block]; f {
+		return
+	}
+	if u.pinned == nil {
+		u.pinned = make(map[uint64]struct{})
+	}
+	u.pinned[block] = struct{}{}
+}
+
+// allFresh reports whether [off, off+n) lies wholly inside fresh blocks.
+func (u *undoWriter) allFresh(off int64, n int) bool {
+	if u.bs == 0 || n <= 0 || off < 0 || len(u.fresh) == 0 {
+		return false
+	}
+	for b := uint64(off) / u.bs; b <= (uint64(off)+uint64(n)-1)/u.bs; b++ {
+		if _, ok := u.fresh[b]; !ok {
+			return false
+		}
+	}
+	return true
+}
+
+// journalAlloc and journalFree tell every journal on the writer chain (an
+// inner journal writes through the outer one) about a bitmap transition. Each
+// journal judges "fresh" against its OWN start: a block the outer journal
+// allocated is not fresh for an inner journal begun later, because an inner
+// rollback must restore the content the outer operation still relies on.
+func (c *Container) journalAlloc(block uint64) {
+	for w := c.w; ; {
+		u, ok := w.(*undoWriter)
+		if !ok {
+			return
+		}
+		u.noteAlloc(block)
+		w = u.w
+	}
+}
+
+func (c *Container) journalFree(block uint64) {
+	for w := c.w; ; {
+		u, ok := w.(*undoWriter)
+		if !ok {
+			return
+		}
+		u.noteFree(block)
+		w = u.w
+	}
+}
+
 func (u *undoWriter) WriteAt(p []byte, off int64) (int, error) {
-	pre := make([]byte, len(p))
+	if u.allFresh(off, len(p)) {
+		return u.w.WriteAt(p, off)
+	}
+	// Pre-images are cut from one slab per journal: a journal usually holds a
+	// handful of block-sized writes, and one allocation serves them all.
+	if cap(u.slab)-len(u.slab) < len(p) {
+		u.slab = make([]byte, 0, 4*len(p))
+	}
+	pre := u.slab[len(u.slab) : len(u.slab)+len(p) : len(u.slab)+len(p)]
 	n, err := u.r.ReadAt(pre, off)
 	if err != nil && !(errors.Is(err, io.EOF) && n < len(p)) {
 		return 0, fmt.Errorf("apfs: journal pre-image at offset %d: %w", off, err)
 	}
 	// A range past the end of the backing store has no pre-image beyond n
 	// bytes; only the part that existed is restored.
+	u.slab = u.slab[:len(u.slab)+len(p)]
+	if u.log == nil {
+		u.log = make([]undoEntry, 0, 8)
+	}
 	u.log = append(u.log, undoEntry{off: off, pre: pre[:n]})
 	return u.w.WriteAt(p, off)
 }
@@ -67,7 +159,7 @@ func (u *undoWriter) rollback() error {
 type volumeUndo struct {
 	v          *Volume
 	orig       containerWriter
-	uw         *undoWriter
+	uw         undoWriter
 	rootNode   *btreeNode
 	rootInfo   *btreeInfo
 	apsb       apsbSuperblock
@@ -85,7 +177,10 @@ type volumeUndo struct {
 // c.mu and must call finish exactly once.
 func (v *Volume) beginUndo() *volumeUndo {
 	u := &volumeUndo{v: v, orig: v.c.w}
-	u.uw = &undoWriter{r: v.c.r, w: v.c.w}
+	u.uw = undoWriter{r: v.c.r, w: v.c.w}
+	if v.c.sb != nil {
+		u.uw.bs = uint64(v.c.sb.blockSize)
+	}
 	u.rootNode, u.rootInfo = v.rootNode, v.rootInfo
 	if v.apsb != nil {
 		u.apsb, u.hadAPSB = *v.apsb, true
@@ -98,7 +193,7 @@ func (v *Volume) beginUndo() *volumeUndo {
 	u.volAllocOI = v.allocOIDCursor
 	u.scanned = v.scannedHighWater
 	u.scannedOID = v.scannedNextOID
-	v.c.w = u.uw
+	v.c.w = &u.uw
 	return u
 }
 

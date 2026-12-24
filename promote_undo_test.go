@@ -135,7 +135,7 @@ func sweepOperationRefusals(t *testing.T, raw []byte, minBlocks int, op func(c *
 			if rerr != nil {
 				t.Fatal(rerr)
 			}
-			if !bytes.Equal(img, after) {
+			if !sameImageExceptFreeBlocks(img, after, st.bitmap, uint64(c.sb.blockSize), limit) {
 				t.Errorf("the image changed although the allocation was refused: %v", err)
 			}
 			if got := freeBlockCount(t, c); got != free {
