@@ -78,13 +78,21 @@ type omapKV struct {
 // trees that ALREADY exist are descended via `omapLookupForUpsert`,
 // the target leaf is modified, and a leaf split during multi-level
 // insert promotes the parent-of-leaf when needed.
-func (v *Volume) upsertVolumeOMAPEntry(oid, xid, paddr uint64) error {
+//
+// The insertion runs under an undo journal. Every promotion and split below
+// allocates one or two tree nodes and writes several blocks (two leaves, then
+// the index above them); a refusal of the second allocation, or of the
+// promotion to the next level after the leaves were already written, used to
+// leave blocks allocated or written. Now it leaves the image as it was.
+func (v *Volume) upsertVolumeOMAPEntry(oid, xid, paddr uint64) (retErr error) {
 	if v.c.w == nil {
 		return ErrReadOnly
 	}
 	if v.volOmap == nil || v.volOmap.treeOID == 0 {
 		return fmt.Errorf("apfs: upsertVolumeOMAPEntry: no volume OMAP")
 	}
+	undo := v.beginUndo()
+	defer undo.finish(&retErr)
 	rootPaddr := v.volOmap.treeOID
 	rawRoot, err := v.c.readBlock(rootPaddr)
 	if err != nil {
@@ -1365,10 +1373,18 @@ func (v *Volume) computeTreeLongestKV(extra []fsLeafKV) (uint32, uint32, error) 
 // PROMOTES the root one level via `promoteRoot` — splitting the
 // children into two new internal nodes and emitting a new top-level
 // root that points at them.
-func (v *Volume) refreshRoot(rootPaddr uint64) error {
+//
+// The whole rebuild (the prune, the root rewrite and, above all, the
+// promotion, which takes two blocks one after the other and then writes
+// them) runs under an undo journal: a refused allocation or a failed write
+// part way leaves the image, the allocation accounting and the in-memory root
+// as they were.
+func (v *Volume) refreshRoot(rootPaddr uint64) (retErr error) {
 	if v.rootNode.IsLeaf() {
 		return nil
 	}
+	undo := v.beginUndo()
+	defer undo.finish(&retErr)
 	bs := v.physicalBlockSize()
 	// First sweep: prune any subtree whose every reachable leaf is
 	// empty. Per-leaf deletes leave empty leaves in place (their
@@ -1700,11 +1716,18 @@ func isOverflowErr(err error) bool {
 // `nx_next_oid` is bumped. Old root paddr stays the same — only its
 // content changes — so the volume OMAP entry for the FS-tree root oid
 // doesn't move.
-func (v *Volume) promoteRoot(entries []fsLeafKV, rootPaddr, leafXID uint64, oldLevel uint16) error {
+//
+// The promotion runs under an undo journal of its own: it allocates two nodes
+// one after the other and writes blocks after each, so a refusal of the second
+// allocation, or a failed write, must give the first node back and leave every
+// block as it was. (Reached from refreshRoot and from the leaf-split cascade.)
+func (v *Volume) promoteRoot(entries []fsLeafKV, rootPaddr, leafXID uint64, oldLevel uint16) (retErr error) {
 	bs := v.physicalBlockSize()
 	if len(entries) < 2 {
 		return fmt.Errorf("apfs: promoteRoot: too few entries to split (%d)", len(entries))
 	}
+	undo := v.beginUndo()
+	defer undo.finish(&retErr)
 	// Callers from `modifyLeafAtPaddrAndInsert` build `entries` by
 	// `readAllInternalEntries` + an in-place key update + an append, so
 	// the slice is not guaranteed to be in canonical key order on entry.

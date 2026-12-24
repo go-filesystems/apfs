@@ -1265,19 +1265,24 @@ func (c *Container) markBlocksAllocated(block, count uint64) error {
 		return nil
 	}
 	// Step 1: mutate the bitmap.
-	dirtyBitmap := false
+	var flipped []uint64
 	for i := uint64(0); i < count; i++ {
 		idx := block - loc.chunkAddr + i
 		byteIdx := idx / 8
 		bit := uint8(1) << (idx % 8)
 		if loc.bitmap[byteIdx]&bit == 0 {
 			loc.bitmap[byteIdx] |= bit
-			dirtyBitmap = true
+			flipped = append(flipped, block+i)
 		}
 	}
-	if dirtyBitmap {
+	if len(flipped) > 0 {
 		if _, err := c.w.WriteAt(loc.bitmap, int64(loc.bitmapPaddr*uint64(c.sb.blockSize))); err != nil {
 			return fmt.Errorf("apfs: alloc: write chunk bitmap: %w", err)
+		}
+		// Only now is the free->allocated transition on the image, and
+		// journalled: a rollback will free these blocks again.
+		for _, b := range flipped {
+			c.journalAlloc(b)
 		}
 	}
 	// Step 2: decrement ci_free_count in the CIB.
