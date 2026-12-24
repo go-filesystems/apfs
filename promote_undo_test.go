@@ -2,6 +2,7 @@ package filesystem_apfs
 
 import (
 	"bytes"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"os"
@@ -241,4 +242,121 @@ func TestFSTreeRootPromotionRefusalLeavesImageUnchanged(t *testing.T) {
 		return lv == 1 && v.rootNode.level == 2
 	})
 	sweepSplitRefusals(t, n, false)
+}
+
+// failNthWrite fails the nth write that starts at off, after passing the
+// earlier ones through.
+type failNthWrite struct {
+	w     containerWriter
+	off   int64
+	nth   int
+	count int
+	off2  bool
+}
+
+var errInjectedWrite = errors.New("injected write fault")
+
+func (f *failNthWrite) WriteAt(p []byte, off int64) (int, error) {
+	if !f.off2 && off == f.off {
+		f.count++
+		if f.count == f.nth {
+			return 0, errInjectedWrite
+		}
+	}
+	return f.w.WriteAt(p, off)
+}
+
+// refreshRoot first prunes the subtrees whose leaves are all empty, rewriting
+// the root in place, and only then rebuilds and rewrites the root index. A
+// failure of that last write, after the prune has written, must leave the image
+// as it was: the pruned root rolls back with everything else. Without the undo
+// journal around refreshRoot the pruned root stays.
+func TestRefreshRootFailureAfterPruneLeavesImageUnchanged(t *testing.T) {
+	n := findSplitFixture(t, func(lv uint16, _ uint32, v *Volume) bool { return lv == 0 && v.rootNode.level == 1 })
+	path, c, v := formatSplitImage(t)
+	for i := 0; i <= n; i++ {
+		if _, err := v.CreateFile(2, splitFixtureName(i), []byte("x")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := c.Close(); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Empty the first leaf of the level-1 root: zero its key count and reseal.
+	work := filepath.Join(t.TempDir(), "work.apfs")
+	c, v = openImageCopy(t, raw, work)
+	bs := uint64(v.physicalBlockSize())
+	rootPaddr, err := paddrOfRoot(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v.rootNode.level != 1 || v.rootNode.nKeys < 2 {
+		t.Fatalf("fixture: root level %d with %d keys, want level 1 with >= 2", v.rootNode.level, v.rootNode.nKeys)
+	}
+	r, err := newNodeReader(v.rootNode, v.rootInfo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	val, err := r.valueAt(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	leafPaddr, err := c.omapLookup(v.volOmap, binary.LittleEndian.Uint64(val[0:8]), v.xidLimit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Close()
+	leaf := raw[leafPaddr*bs : (leafPaddr+1)*bs]
+	binary.LittleEndian.PutUint32(leaf[objPhysSize+4:objPhysSize+8], 0)
+	sealBlock(leaf)
+
+	c, v = openImageCopy(t, raw, work)
+	defer c.Close()
+	st, free := readAllocState(t, c, v), freeBlockCount(t, c)
+	img, err := os.ReadFile(work)
+	if err != nil {
+		t.Fatal(err)
+	}
+	level, keys := v.rootNode.level, v.rootNode.nKeys
+
+	// The prune writes the root first, the rebuild writes it second.
+	fault := &failNthWrite{w: c.w, off: int64(rootPaddr * bs), nth: 2}
+	c.w = fault
+	err = v.refreshRoot(rootPaddr)
+	if !errors.Is(err, errInjectedWrite) {
+		t.Fatalf("err = %v, want the injected fault", err)
+	}
+	// The prune wrote the root, then the rebuild's write failed (any later
+	// writes are the journal putting pre-images back).
+	if fault.count < 2 {
+		t.Fatalf("the root was written %d times, want >= 2 (prune, then rebuild)", fault.count)
+	}
+	after, err := os.ReadFile(work)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(img, after) {
+		t.Errorf("the image changed after a failed refreshRoot: the pruned root was not rolled back")
+	}
+	if got := freeBlockCount(t, c); got != free {
+		t.Errorf("free blocks %d -> %d", free, got)
+	}
+	now := readAllocState(t, c, v)
+	if now.allocCnt != st.allocCnt || !bytes.Equal(now.bitmap, st.bitmap) {
+		t.Errorf("allocation accounting changed (count %d -> %d)", st.allocCnt, now.allocCnt)
+	}
+	if v.rootNode.level != level || v.rootNode.nKeys != keys {
+		t.Errorf("in-memory root %d/%d -> %d/%d", level, keys, v.rootNode.level, v.rootNode.nKeys)
+	}
+
+	// Without the fault the same call succeeds.
+	fault.off2 = true
+	if err := v.refreshRoot(rootPaddr); err != nil {
+		t.Fatalf("retry: %v", err)
+	}
 }
