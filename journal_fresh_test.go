@@ -146,3 +146,85 @@ func TestJournalKeepsPreImageOfBlockAllocatedBefore(t *testing.T) {
 		c.Close()
 	}
 }
+
+// allFresh judges whole-range membership and refuses degenerate ranges.
+func TestAllFreshBounds(t *testing.T) {
+	u := &undoWriter{bs: 4096}
+	if u.allFresh(0, 4096) {
+		t.Error("an empty fresh set made a range fresh")
+	}
+	u.noteAlloc(1)
+	u.noteAlloc(2)
+	for _, tc := range []struct {
+		off  int64
+		n    int
+		want bool
+	}{
+		{4096, 4096, true},
+		{4096, 8192, true},
+		{4096, 8193, false},
+		{4095, 2, false},
+		{0, 4096, false},
+		{4096, 0, false},
+		{4096, -1, false},
+		{-4096, 4096, false},
+	} {
+		if got := u.allFresh(tc.off, tc.n); got != tc.want {
+			t.Errorf("allFresh(%d, %d) = %v, want %v", tc.off, tc.n, got, tc.want)
+		}
+	}
+	u.bs = 0
+	if u.allFresh(4096, 4096) {
+		t.Error("a zero block size made a range fresh")
+	}
+}
+
+// A block allocated inside the journal stays fresh when it is freed and
+// allocated again there; one allocated before is pinned and never fresh.
+func TestNoteFreeKeepsFreshAndPinsOld(t *testing.T) {
+	u := &undoWriter{bs: 4096}
+	u.noteAlloc(5)
+	u.noteFree(5)
+	u.noteAlloc(5)
+	if !u.allFresh(5*4096, 4096) {
+		t.Error("a block allocated, freed and reallocated inside the journal lost its fresh status")
+	}
+	u.noteFree(7)
+	u.noteAlloc(7)
+	if u.allFresh(7*4096, 4096) {
+		t.Error("a block allocated before the journal became fresh by a reallocation")
+	}
+}
+
+// The writer chain: a bitmap transition reaches every journal, and a container
+// without a journal ignores it.
+func TestJournalNotifiesWholeChain(t *testing.T) {
+	_, c, v := formatSplitImage(t)
+	defer c.Close()
+	func() {
+		defer func() {
+			if r := recover(); r != nil {
+				t.Errorf("journalAlloc/journalFree without a journal panicked: %v", r)
+			}
+		}()
+		c.journalAlloc(9)
+		c.journalFree(9)
+	}()
+	outer := v.beginUndo()
+	inner := v.beginUndo()
+	c.journalAlloc(11)
+	for name, u := range map[string]*undoWriter{"outer": &outer.uw, "inner": &inner.uw} {
+		if _, ok := u.fresh[11]; !ok {
+			t.Errorf("%s journal did not see the allocation", name)
+		}
+	}
+	c.journalFree(12)
+	for name, u := range map[string]*undoWriter{"outer": &outer.uw, "inner": &inner.uw} {
+		if _, ok := u.pinned[12]; !ok {
+			t.Errorf("%s journal did not see the free", name)
+		}
+	}
+	nilErr := error(nil)
+	inner.finish(&nilErr)
+	outer.finish(&nilErr)
+}
