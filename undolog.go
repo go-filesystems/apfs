@@ -54,6 +54,8 @@ type undoEntry struct {
 // noteAlloc records that block went from free to allocated in the bitmap.
 func (u *undoWriter) noteAlloc(block uint64) {
 	if _, p := u.pinned[block]; p {
+		// A pinned block is never fresh, whatever was recorded before.
+		delete(u.fresh, block)
 		return
 	}
 	if u.fresh == nil {
